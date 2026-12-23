@@ -1,5 +1,9 @@
 library(bslib)
 library(shiny)
 library(OmopSap)
+library(DBI)
+library(RPostgres)
 
-user <- "orms0995"
+con <- dbConnect(
+  drv = Postgres()
+)
