@@ -5,5 +5,6 @@ library(DBI)
 library(RPostgres)
 
 con <- dbConnect(
-  drv = Postgres()
+  drv = Postgres(),
+  user
 )

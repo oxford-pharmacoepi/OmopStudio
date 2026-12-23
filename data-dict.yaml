@@ -1,0 +1,161 @@
+$version: "0.1.0"
+$learn_more: https://data-dict.tidyverse.org/
+name: omopstudio
+label: OmopStudio application data
+description: >
+  Initial application metadata model for users, data sources, and
+  per-element permissions. Research data files may be stored separately
+  and referenced by storage key.
+details: >
+  This is a first draft, not yet a production authorization or file-storage
+  design. User IDs are expected to come from the trusted HDS Platform
+  authentication context. The exact stable identity claim and file storage
+  location must be confirmed before deployment with real data.
+version: 0.1.0-draft
+
+tables:
+  - name: users
+    description: One row per HDS-authenticated person known to OmopStudio.
+    details: >
+      user_id is an opaque, stable identifier provided by the trusted HDS
+      authentication layer. Do not use a browser-supplied username as an
+      authorization identity. Whether this is a Keycloak subject or an
+      HDS-level identifier remains to be confirmed.
+    columns:
+      - name: user_id
+        type: string
+        constraints: [primary_key]
+        description: Stable user identifier from the trusted HDS identity context.
+        examples: [hds-user-001, hds-user-002]
+      - name: user_name
+        type: string
+        constraints: [required]
+        description: Display name supplied by HDS or maintained in the app profile.
+        examples: [Alex Researcher, Sam Analyst]
+      - name: user_picture
+        type: string
+        description: Optional approved image URL or managed storage key for the profile picture.
+        examples: [profiles/hds-user-001.png, profiles/hds-user-002.png]
+      - name: user_role
+        type: enum
+        values: [user, admin]
+        constraints: [required]
+        description: Application role; admin is intended to permit platform-wide administration.
+        details: Role behavior must be enforced server-side and documented in the authorization policy.
+      - name: created_at
+        type: datetime
+        time_zone: UTC
+        constraints: [required]
+        description: Time the local OmopStudio user record was created.
+        range: [2026-01-01T00:00:00, .inf]
+      - name: updated_at
+        type: datetime
+        time_zone: UTC
+        constraints: [required]
+        description: Time the local OmopStudio user record was last updated.
+        range: [2026-01-01T00:00:00, .inf]
+
+  - name: data_sources
+    description: One row per researcher-managed data source registered in OmopStudio.
+    columns:
+      - name: data_source_id
+        type: string
+        constraints: [primary_key]
+        description: Stable identifier with the ds- prefix and a database-allocated integer suffix.
+        examples: [ds-129, ds-130]
+      - name: data_source_name
+        type: string
+        constraints: [required]
+        description: Display name for the source, initially derived from the imported file when possible.
+        examples: [Hospital OMOP, Synthetic Demo]
+      - name: data_source_file
+        type: string
+        description: Managed storage key or URI for the file containing the source data or source identifier.
+        details: Do not store credentials in this field. Exact storage location and file format remain to be selected.
+        examples: [data-sources/ds-001.csv, data-sources/ds-002.json]
+      - name: owner_id
+        type: string
+        constraints: [required, foreign_key]
+        description: user_id of the person who created and owns this data source.
+        examples: [hds-user-001, hds-user-002]
+      - name: created_at
+        type: datetime
+        time_zone: UTC
+        constraints: [required]
+        description: Time the data source record was created.
+        range: [2026-01-01T00:00:00, .inf]
+      - name: updated_at
+        type: datetime
+        time_zone: UTC
+        constraints: [required]
+        description: Time the data source record was last updated.
+        range: [2026-01-01T00:00:00, .inf]
+      - name: visibility
+        type: enum
+        values: [private, public]
+        constraints: [required]
+        description: Whether all authenticated users may read this data source or only permitted users.
+        details: Public grants read access; it does not grant write access.
+
+  - name: permissions
+    description: One row per explicit user's permission on an application element.
+    details: >
+      element IDs carry a type prefix (ds-, cd-, ch-, an-), so a separate
+      element_type column is not stored. The pair (element_id, user_id) is the
+      composite primary key, allowing at most one permission per user and
+      element. PostgreSQL cannot enforce a conventional foreign key from this
+      polymorphic element_id to multiple component tables; the application
+      must validate that the referenced element exists.
+    columns:
+      - name: element_id
+        type: string
+        constraints: [primary_key]
+        description: Prefixed identifier of the element to which the permission applies; part of the composite primary key.
+        examples: [ds-129, cd-001, ch-001, an-001]
+      - name: user_id
+        type: string
+        constraints: [primary_key, foreign_key]
+        description: User receiving the permission; part of the composite primary key.
+        examples: [hds-user-001, hds-user-002]
+      - name: permission
+        type: enum
+        values: [read, write]
+        constraints: [required]
+        description: Granted access level for this user and element.
+
+  - name: id_counters
+    description: One row per element type tracking the next integer suffix to allocate.
+    details: >
+      Allocate IDs inside PostgreSQL using an atomic update that returns the
+      allocated value, so concurrent sessions cannot receive the same suffix.
+      The application adds the corresponding prefix (ds-, cd-, ch-, or an-).
+      Seed the data_source row with next_value 129 because suffixes 1 through
+      128 have already been supplied. Seed the other types with their agreed
+      starting values before enabling ID allocation.
+    columns:
+      - name: element_type
+        type: enum
+        values: [data_source, codelist, cohort, analysis]
+        constraints: [primary_key]
+        description: Element type associated with this counter.
+      - name: next_value
+        type: number(ordinal)
+        constraints: [required]
+        description: Next integer suffix to allocate; allocation atomically returns this value and increments it.
+        range: [1, .inf]
+
+relationships:
+  - join: data_sources.owner_id = users.user_id
+    cardinality: many-to-one
+    description: Each data source has one owner.
+  - join: permissions.user_id = users.user_id
+    cardinality: many-to-one
+    description: Each permission grant belongs to one user.
+
+glossary:
+  element:
+    description: A permission-managed OmopStudio object, such as a data source, codelist, cohort, or analysis.
+  storage_key:
+    description: An application-managed file reference that does not expose a host-specific filesystem path.
+  prefixed_id:
+    description: A component prefix followed by an integer suffix, such as ds-129 or cd-1.

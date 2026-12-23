@@ -17,6 +17,25 @@ studio_card <- function(title, description, value, icon) {
   )
 }
 
+data_source_row <- function(name, id) {
+  tags$li(
+    class = "studio-source-row",
+    tags$span(
+      class = "studio-source-name",
+      name,
+      tags$span(class = "studio-source-id", paste0(" (", id, ")"))
+    ),
+    tags$div(
+      class = "studio-source-actions",
+      tags$button(type = "button", class = "btn btn-sm btn-outline-secondary", "Edit"),
+      tags$button(type = "button", class = "btn btn-sm btn-outline-secondary", "Copy"),
+      tags$button(type = "button", class = "btn btn-sm btn-outline-danger", "Delete"),
+      tags$button(type = "button", class = "btn btn-sm btn-outline-secondary", "Export"),
+      tags$button(type = "button", class = "btn btn-sm btn-outline-secondary", "Share")
+    )
+  )
+}
+
 page_navbar(
   title = tags$span(
     class = "studio-brand",
@@ -57,8 +76,25 @@ page_navbar(
     value = "dataSources",
     tags$main(
       class = "studio-section",
-      tags$h1("Data sources"),
-      tags$p("Data source management will be developed here.")
+      tags$div(
+        class = "studio-source-heading",
+        tags$div(
+          tags$h1("Data sources"),
+          tags$p("Your data sources and their connection details.")
+        ),
+        tags$button(
+          type = "button",
+          class = "btn btn-primary",
+          tags$span(`aria-hidden` = "true", "+"),
+          " New data source"
+        )
+      ),
+      tags$p(class = "studio-preview-note", "Illustrative entries for the interface draft."),
+      tags$ul(
+        class = "studio-source-list",
+        data_source_row("Example data source", "EX-01"),
+        data_source_row("Another data source", "EX-02")
+      )
     )
   ),
   # codelists ----
