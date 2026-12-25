@@ -54,7 +54,7 @@ body { background: var(--paper); color: var(--ink); }
 .studio-visibility-private { color: #43586b; background: #edf1f6; }
 .studio-visibility-public_read { color: #075a77; background: #e5f4fa; }
 .studio-visibility-public_write { color: #78350f; background: #fef0db; }
-.studio-source-actions { display: grid; grid-template-columns: repeat(5, 36px); align-items: center; gap: 7px; }
+.studio-source-actions { display: grid; grid-template-columns: repeat(4, 36px); align-items: center; gap: 7px; }
 .studio-source-actions .btn { height: 36px; display: grid; place-items: center; font-size: 16px; }
 .studio-source-form-section { margin-bottom: 16px; padding: clamp(16px, 3vw, 24px); border: 1px solid var(--line); border-radius: 9px; background: #fff; }
 .studio-source-form-section h2 { margin: 0 0 18px; color: var(--oxford); font-size: 20px; }

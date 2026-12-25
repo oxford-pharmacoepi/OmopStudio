@@ -392,8 +392,7 @@ data_source_row <- function(name, id, access, visibility) {
         class = "btn btn-sm btn-outline-secondary",
         title = "Export",
         `aria-label` = "Export"
-      ),
-      data_source_action("Share", "arrow-up-from-bracket", access == "owned", "btn-outline-secondary")
+      )
     )
   )
 }

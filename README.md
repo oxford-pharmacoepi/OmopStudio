@@ -28,6 +28,7 @@ permission grants, and its saved JSON. The ID counter keeps its current value.
 **Export** downloads the saved JSON as `Database name (acronym).json`.
 **Import** opens one exported JSON file in the data source form for review.
 Saving it creates a new source, with visibility defaulting to Private.
+Direct sharing is deferred until multi-user access is configured.
 
 The header reads the signed-in display name from the HDS landing page's
 same-origin `/api/profile` endpoint and links to the shared sign-out route.
