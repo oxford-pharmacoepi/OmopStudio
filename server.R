@@ -2,6 +2,7 @@
 server <- function(input, output, session) {
   data_sources_updated <- reactiveVal(0)
   current_data_source <- reactiveVal(NULL)
+  new_data_source_open <- reactiveVal(FALSE)
 
   output$data_source_sections <- renderUI({
     data_sources_updated()
@@ -51,6 +52,7 @@ server <- function(input, output, session) {
   })
 
   observeEvent(input$new_data_source, {
+    new_data_source_open(TRUE)
     nav_select("studio_nav", selected = "newDataSource")
   })
 
@@ -60,7 +62,58 @@ server <- function(input, output, session) {
   })
 
   observeEvent(input$back_to_data_sources, {
+    new_data_source_open(FALSE)
     nav_select("studio_nav", selected = "dataSources")
+  })
+
+  observeEvent(input$save_new_data_source, {
+    req(new_data_source_open(), input$studio_nav == "newDataSource")
+
+    arguments <- data_source_schema |>
+      unlist(use.names = FALSE) |>
+      set_names() |>
+      map(\(field) {
+        value <- trimws(input[[field]] %||% "")
+        if (isTRUE(nzchar(value, keepNA = TRUE))) value else NULL
+      })
+
+    if (is.null(arguments$dataSourceName) || is.null(arguments$dataSourceAcronym)) {
+      showNotification("Enter a data source name and acronym.", type = "error")
+      return()
+    }
+
+    x <- tryCatch(
+      do.call(OmopSap::createSapDataSource, arguments),
+      error = function(error) {
+        showNotification(conditionMessage(error), type = "error")
+        NULL
+      }
+    )
+    if (is.null(x)) return()
+
+    saved <- tryCatch({
+      save_element(
+        x = x,
+        type = "data_source",
+        id = NULL,
+        user = user,
+        name = paste0(arguments$dataSourceName, " (", arguments$dataSourceAcronym, ")"),
+        visibility = "private"
+      )
+      TRUE
+    }, error = function(error) {
+      showNotification(
+        "Could not save the data source. Check the database and storage, then try again.",
+        type = "error"
+      )
+      FALSE
+    })
+    if (!saved) return()
+
+    new_data_source_open(FALSE)
+    data_sources_updated(data_sources_updated() + 1)
+    nav_select("studio_nav", selected = "dataSources")
+    showNotification("Data source saved.", type = "message")
   })
 
   show_data_source_modal <- function(source_id, source) {
@@ -68,12 +121,6 @@ server <- function(input, output, session) {
 
     showModal(modalDialog(
       title = "Edit data source",
-      textInput(
-        "data_source_id",
-        "ID",
-        value = source_id,
-        readonly = NA
-      ),
       textInput(
         "data_source_name",
         "Name",

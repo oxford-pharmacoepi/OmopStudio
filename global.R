@@ -8,6 +8,7 @@ library(purrr)
 library(dplyr)
 library(rlang)
 library(jsonlite)
+library(cli)
 library(OmopSap)
 
 source(here("scripts", "functions.R"))

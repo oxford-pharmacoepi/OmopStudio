@@ -82,7 +82,11 @@ page_navbar(
           class = "btn-outline-secondary"
         )
       ),
-      uiOutput("new_data_source_form")
+      uiOutput("new_data_source_form"),
+      tags$div(
+        class = "d-flex justify-content-end",
+        actionButton("save_new_data_source", "Save", class = "btn-primary")
+      )
     )
   ),
   # codelists ----

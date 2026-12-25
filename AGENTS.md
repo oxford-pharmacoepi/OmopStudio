@@ -40,7 +40,9 @@ decisions from proposals and assumptions.
   `purrr` patterns such as `map()`, `walk()`, and `set_names()` when they make
   the operation clearer. Keep transformations straightforward and avoid
   nested mapping or generic machinery when a direct expression is enough.
-- Use `cli` for concise progress and error messages in scripts.
+- Load `cli` with `library(cli)` and use `cli_abort()` for explicit R errors.
+- Validate user inputs and external data at entry points. Let internal
+  functions rely on established input contracts.
 - Keep scripts as ordinary top-level R scripts. Do not add a `main()` wrapper,
   configuration framework, or defensive validation layer unless the task
   clearly needs it.

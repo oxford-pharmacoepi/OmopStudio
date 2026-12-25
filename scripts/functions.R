@@ -86,6 +86,9 @@ connection <- function() {
     password = Sys.getenv("PGPASSWORD")
   )
 }
+db_name <- function(table) {
+  dbQuoteIdentifier(con, Id(schema = schema, table = table))
+}
 read_table <- function(nm) {
   tbl(con, Id(schema, nm))
 }
@@ -130,7 +133,7 @@ get_id <- function(type) {
   id <- dbGetQuery(
     conn = con,
     statement = paste0(
-      "UPDATE ", schema, ".counter ",
+      "UPDATE ", db_name(table = "counter"), " ",
       "SET next_value = next_value + 1 ",
       "WHERE element_type = $1 ",
       "RETURNING next_value - 1 AS allocated_id"
@@ -195,54 +198,73 @@ visible_element <- function(user, type) {
 create_element <- function(type, id, name, owner_id, visibility) {
   dbExecute(
     conn = con,
-    statement = paste0(
-      "INSERT INTO ", schema, ".elements ",
-      "(element_type, element_id, name, owner_id, created_at, updated_at, visibility) ",
+    statement = paste(
+      "INSERT INTO", db_name(table = "elements"),
+      "(element_type, element_id, name, owner_id, created_at, updated_at, visibility)",
       "VALUES ($1, $2, $3, $4, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, $5)"
     ),
     params = list(type, id, name, owner_id, visibility)
   )
 }
 save_element <- function(x, type, id, user, name, visibility) {
-  if (is.null(id)) {
+  allocate_id <- is.null(id)
+  if (allocate_id) {
     id <- get_id(type = type)
   }
   path <- here("storage", type, paste0(id, ".json"))
+
+  if (allocate_id || !element_exists(id)) {
+    directory <- dirname(path)
+    dir.create(directory, recursive = TRUE, showWarnings = FALSE, mode = "0700")
+    staged_path <- tempfile(tmpdir = directory)
+    on.exit(unlink(staged_path), add = TRUE)
+
+    write_json(x = x, path = staged_path)
+    if (!Sys.chmod(staged_path, mode = "0600")) {
+      cli_abort("Could not set private permissions on the element file.")
+    }
+
+    published <- FALSE
+    committed <- FALSE
+    on.exit({
+      if (published && !committed) unlink(path)
+    }, add = TRUE)
+
+    dbWithTransaction(con, {
+      create_element(type = type, id = id, name = name, owner_id = user, visibility = visibility)
+      # Publish without replacing any file already associated with the ID.
+      if (!suppressWarnings(file.link(staged_path, path))) {
+        cli_abort("Could not publish the element file.")
+      }
+      published <- TRUE
+    })
+    committed <- TRUE
+    return(invisible(id))
+  }
 
   # export
   write_json(x = x, path = path)
 
   # updated time (and name)
-  exists <- element_exists(id)
-  if (exists) {
-    if (is.null(name)) {
-      dbExecute(
-        conn = con,
-        statement = paste0(
-          "UPDATE ", schema, ".elements ",
-          "SET updated_at = CURRENT_TIMESTAMP ",
-          "WHERE element_id = $1"
-        ),
-        params = list(id)
-      )
-    } else {
-      dbExecute(
-        conn = con,
-        statement = paste0(
-          "UPDATE ", schema, ".elements ",
-          "SET name = $2, updated_at = CURRENT_TIMESTAMP ",
-          "WHERE element_id = $1"
-        ),
-        params = list(id, name)
-      )
-    }
+  if (is.null(name)) {
+    dbExecute(
+      conn = con,
+      statement = paste0(
+        "UPDATE ", schema, ".elements ",
+        "SET updated_at = CURRENT_TIMESTAMP ",
+        "WHERE element_id = $1"
+      ),
+      params = list(id)
+    )
   } else {
-    create_element(
-      type = type,
-      id = id,
-      name = name,
-      owner_id = user,
-      visibility = visibility
+    dbExecute(
+      conn = con,
+      statement = paste0(
+        "UPDATE ", schema, ".elements ",
+        "SET name = $2, updated_at = CURRENT_TIMESTAMP ",
+        "WHERE element_id = $1"
+      ),
+      params = list(id, name)
     )
   }
 }
@@ -255,26 +277,19 @@ element_exists <- function(id) {
   nrow(element_data(id)) == 1
 }
 
-data_source_action <- function(label, available, class, source_id = NULL) {
+data_source_action <- function(label, glyph, available, class, source_id = NULL) {
   if (available) {
-    if (identical(label, "Edit")) {
-      tags$button(
-        type = "button",
-        class = paste("btn btn-sm", class),
-        `data-source-id` = source_id,
-        onclick = paste0(
-          "Shiny.setInputValue('edit_data_source_id', ",
-          "this.dataset.sourceId, {priority: 'event'});"
-        ),
-        label
-      )
-    } else {
-      tags$button(
-        type = "button",
-        class = paste("btn btn-sm", class),
-        label
-      )
-    }
+    tags$button(
+      type = "button",
+      class = paste("btn btn-sm", class),
+      title = label,
+      `aria-label` = label,
+      `data-source-id` = source_id,
+      onclick = if (identical(label, "Edit")) {
+        "Shiny.setInputValue('edit_data_source_id', this.dataset.sourceId, {priority: 'event'});"
+      },
+      icon(glyph)
+    )
   } else {
     tags$span(class = "studio-action-placeholder", `aria-hidden` = "true")
   }
@@ -283,23 +298,20 @@ data_source_action <- function(label, available, class, source_id = NULL) {
 data_source_row <- function(name, id, access) {
   tags$li(
     class = "studio-source-row",
-    tags$span(
-      class = "studio-source-name",
-      name,
-      tags$span(class = "studio-source-id", paste0(" (", id, ")"))
-    ),
+    tags$span(class = "studio-source-name", name),
     tags$div(
       class = "studio-source-actions",
       data_source_action(
         "Edit",
+        "pen-to-square",
         access %in% c("owned", "shared_write", "public_write"),
         "btn-outline-secondary",
         source_id = id
       ),
-      data_source_action("Copy", TRUE, "btn-outline-secondary"),
-      data_source_action("Delete", access == "owned", "btn-outline-danger"),
-      data_source_action("Export", TRUE, "btn-outline-secondary"),
-      data_source_action("Share", access == "owned", "btn-outline-secondary")
+      data_source_action("Copy", "copy", TRUE, "btn-outline-secondary"),
+      data_source_action("Delete", "xmark", access == "owned", "btn-outline-danger"),
+      data_source_action("Export", "download", TRUE, "btn-outline-secondary"),
+      data_source_action("Share", "arrow-up-from-bracket", access == "owned", "btn-outline-secondary")
     )
   )
 }

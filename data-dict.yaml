@@ -4,8 +4,8 @@ name: omopstudio
 label: OmopStudio application data
 description: >
   Initial application metadata model for users, elements, and per-element
-  permissions. Research data files may be stored separately and referenced by
-  the fle field.
+  permissions. For local development, data source descriptions are saved as
+  JSON files named by element_id under storage/data_source/.
 details: >
   This is a first draft, not yet a production authorization or file-storage
   design. User IDs are expected to come from the trusted HDS Platform
@@ -75,6 +75,7 @@ tables:
         type: string
         constraints: [required]
         description: Display name for the element.
+        details: Data source names use the database name followed by its acronym in parentheses.
         examples: [Hospital OMOP, Example codelist]
       - name: owner_id
         type: string
