@@ -76,11 +76,6 @@ tables:
         constraints: [required]
         description: Display name for the element.
         examples: [Hospital OMOP, Example codelist]
-      - name: fle
-        type: string
-        description: File-related value associated with the element.
-        details: Do not store credentials or host-specific paths in this field.
-        examples: [elements/ds-00001.csv, elements/cd-00001.json]
       - name: owner_id
         type: string
         constraints: [required, foreign_key]

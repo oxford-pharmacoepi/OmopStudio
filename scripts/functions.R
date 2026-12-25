@@ -2,7 +2,7 @@ read_table <- function(nm) {
   tbl(con, Id(schema, nm))
 }
 read_tables <- function() {
-  c("data_source", "id_counters", "permissions", "users") |>
+  c("elements", "counter", "permissions", "users") |>
     set_names() |>
     map(read_table)
 }
@@ -14,11 +14,24 @@ prefix <- function(type) {
     "codelist" = "cd"
   )
 }
-update_counter <- function(type, id) {
+type_from_id <- function(id) {
+  if (startsWith(id, "ds")) {
+    "data_source"
+  } else if (startsWith(id, "ch")) {
+    "cohort"
+  } else if (startsWith(id, "an")) {
+    "analysis"
+  } else if (startsWith(id, "cd")) {
+    "codelist"
+  } else {
+    NA_character_
+  }
+}
+update_counter <- function(type, num) {
   dbExecute(
     conn = con,
     statement = paste0(
-      "UPDATE ", schema, ".id_counters\nSET next_value = ", id,
+      "UPDATE ", schema, ".id_counters\nSET next_value = ", num,
       "\nWHERE element_type = '", type, "';"
     )
   )
@@ -36,47 +49,41 @@ reset_counters <- function() {
   c("data_source", "cohort", "analysis", "codelist") |>
     map(\(x) update_counter(x, id = 1))
 }
-id <- function(element) {
-  paste0(element, "_id")
-}
-visible_element <- function(user, element) {
-  owned <- db[[element]] |>
+visible_element <- function(user, type) {
+  owned <- db$elements |>
     filter(.data$owner_id == .env$user) |>
-    pull(!!id(element))
+    pull("element_id")
   shared_read <- db$permissions |>
     filter(
       .data$user_id == .env$user &
-        .data$element == .env$element &
+        .data$element_type == .env$type &
         .data$permission == "read"
     ) |>
     pull("element_id")
   shared_write <- db$permissions |>
     filter(
       .data$user_id == .env$user &
-        .data$element == .env$element &
+        .data$element_type == .env$type &
         .data$permission == "write"
     ) |>
     pull("element_id")
-  public_read <- db[[element]] |>
+  public_read <- db$elements |>
     filter(
       .data$owner_id != .env$user &
         .data$visibility == "public_read"
     ) |>
-    pull(!!id(element))
-  public_write <- db[[element]] |>
+    pull("element_id")
+  public_write <- db$elements |>
     filter(
       .data$owner_id != .env$user &
         .data$visibility == "public_write"
     ) |>
-    pull(!!id(element))
+    pull("element_id")
 
   shared_write <- setdiff(shared_write, owned)
   public_write <- setdiff(public_write, c(owned, shared_write))
   shared_read <- setdiff(shared_read, c(owned, shared_write, public_write))
-  public_read <- setdiff(
-    public_read,
-    c(owned, shared_write, public_write, shared_read)
-  )
+  public_read <- setdiff(public_read, c(owned, shared_write, public_write, shared_read))
 
   list(
     owned = owned,
@@ -85,4 +92,66 @@ visible_element <- function(user, element) {
     public_read = public_read,
     public_write = public_write
   )
+}
+create_element <- function(type, id, name, owner_id, visibility) {
+  dbExecute(
+    conn = con,
+    statement = paste0(
+      "INSERT INTO ", schema, ".elements ",
+      "(element_type, element_id, name, owner_id, created_at, updated_at, visibility) ",
+      "VALUES ($1, $2, $3, $4, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, $5)"
+    ),
+    params = list(type, id, name, owner_id, visibility)
+  )
+}
+save_element <- function(x, type, id, user, name, visibility) {
+  if (is.null(id)) {
+    id <- get_id(type = type)
+  }
+  path <- here("storage", type, paste0(id, ".json"))
+
+  # export
+  write_json(x = x, path = path)
+
+  # updated time (and name)
+  exists <- element_exists(id)
+  if (exists) {
+    create_element(
+      type = type_from_id(id),
+      id = id,
+      name = name,
+      owner_id = user,
+      visibility = visibility
+    )
+  } else {
+    if (is.null(name)) {
+      dbExecute(
+        conn = con,
+        statement = paste0(
+          "UPDATE ", schema, ".elements ",
+          "SET updated_at = CURRENT_TIMESTAMP ",
+          "WHERE element_id = $1"
+        ),
+        params = list(id)
+      )
+    } else {
+      dbExecute(
+        conn = con,
+        statement = paste0(
+          "UPDATE ", schema, ".elements ",
+          "SET name = $2, updated_at = CURRENT_TIMESTAMP ",
+          "WHERE element_id = $1"
+        ),
+        params = list(id, name)
+      )
+    }
+  }
+}
+element_data <- function(id) {
+  db$elements |>
+    filter(.data$element_id == .env$id) |>
+    collect()
+}
+element_exists <- function(id) {
+  nrow(element_data(id)) == 1
 }
