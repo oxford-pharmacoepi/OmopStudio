@@ -17,7 +17,19 @@ studio_card <- function(title, description, value, icon) {
   )
 }
 
-data_source_row <- function(name, id) {
+data_source_action <- function(label, available, class) {
+  if (available) {
+    tags$button(
+      type = "button",
+      class = paste("btn btn-sm", class),
+      label
+    )
+  } else {
+    tags$span(class = "studio-action-placeholder", `aria-hidden` = "true")
+  }
+}
+
+data_source_row <- function(name, id, access) {
   tags$li(
     class = "studio-source-row",
     tags$span(
@@ -27,11 +39,11 @@ data_source_row <- function(name, id) {
     ),
     tags$div(
       class = "studio-source-actions",
-      tags$button(type = "button", class = "btn btn-sm btn-outline-secondary", "Edit"),
-      tags$button(type = "button", class = "btn btn-sm btn-outline-secondary", "Copy"),
-      tags$button(type = "button", class = "btn btn-sm btn-outline-danger", "Delete"),
-      tags$button(type = "button", class = "btn btn-sm btn-outline-secondary", "Export"),
-      tags$button(type = "button", class = "btn btn-sm btn-outline-secondary", "Share")
+      data_source_action("Edit", access %in% c("owned", "shared_write", "public_write"), "btn-outline-secondary"),
+      data_source_action("Copy", TRUE, "btn-outline-secondary"),
+      data_source_action("Delete", access == "owned", "btn-outline-danger"),
+      data_source_action("Export", TRUE, "btn-outline-secondary"),
+      data_source_action("Share", access == "owned", "btn-outline-secondary")
     )
   )
 }
@@ -88,12 +100,7 @@ page_navbar(
           " New data source"
         )
       ),
-      tags$p(class = "studio-preview-note", "Illustrative entries for the interface draft."),
-      tags$ul(
-        class = "studio-source-list",
-        data_source_row("Example data source", "EX-01"),
-        data_source_row("Another data source", "EX-02")
-      )
+      uiOutput("data_source_sections")
     )
   ),
   # codelists ----
