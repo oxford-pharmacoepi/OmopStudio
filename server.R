@@ -2,7 +2,8 @@
 server <- function(input, output, session) {
   data_sources_updated <- reactiveVal(0)
   current_data_source <- reactiveVal(NULL)
-  new_data_source_open <- reactiveVal(FALSE)
+  pending_delete <- reactiveVal(NULL)
+  import_dialog_open <- reactiveVal(FALSE)
 
   output$data_source_sections <- renderUI({
     data_sources_updated()
@@ -13,8 +14,27 @@ server <- function(input, output, session) {
         .data$element_type == "data_source",
         .data$element_id %in% .env$visible_ids
       ) |>
-      select("element_id", "name") |>
+      select("element_id", "name", "visibility") |>
       collect()
+
+    pwalk(select(data_sources, "element_id", "name"), \(element_id, name) {
+      filename <- paste0(gsub("[/\\\\[:cntrl:]]", "_", name), ".json")
+      output[[paste0("export_data_source_", element_id)]] <- downloadHandler(
+        filename = filename,
+        contentType = "application/json",
+        content = function(file) {
+          access <- visible_element(user, "data_source")
+          if (!element_id %in% unlist(access, use.names = FALSE)) {
+            cli_abort("You do not have permission to export this data source.")
+          }
+          path <- here("storage", "data_source", paste0(element_id, ".json"))
+          if (!suppressWarnings(file.copy(path, file))) {
+            cli_abort("Could not export the saved data source.")
+          }
+        }
+      )
+    })
+
     section_names <- c(
       owned = "Owned by me",
       shared_write = "Shared with write access",
@@ -42,8 +62,8 @@ server <- function(input, output, session) {
             tags$ul(
               class = "studio-source-list",
               pmap(
-                list(sources$name, sources$element_id),
-                \(name, id) data_source_row(name, id, access_type)
+                list(sources$name, sources$element_id, sources$visibility),
+                \(name, id, visibility) data_source_row(name, id, access_type, visibility)
               )
             )
           }
@@ -51,23 +71,201 @@ server <- function(input, output, session) {
       })
   })
 
+  open_new_data_source <- function(source = list(), title = "New data source") {
+    current_data_source(list(
+      id = NULL, source = source, title = title,
+      visibility = "private", can_change_visibility = TRUE
+    ))
+    nav_select("studio_nav", selected = "dataSourceForm")
+  }
+
   observeEvent(input$new_data_source, {
-    new_data_source_open(TRUE)
-    nav_select("studio_nav", selected = "newDataSource")
+    open_new_data_source()
   })
 
-  output$new_data_source_form <- renderUI({
-    req(input$new_data_source)
-    data_source_form()
+  observeEvent(input$import_data_source, {
+    import_dialog_open(TRUE)
+    showModal(modalDialog(
+      title = "Import data source",
+      fileInput("data_source_import_file", "Data source JSON", accept = c(".json", "application/json")),
+      footer = actionButton("cancel_data_source_import", "Cancel", class = "btn-secondary")
+    ))
   })
+
+  observeEvent(input$cancel_data_source_import, {
+    import_dialog_open(FALSE)
+    removeModal()
+  })
+
+  observeEvent(input$data_source_import_file, {
+    req(import_dialog_open())
+    path <- input$data_source_import_file$datapath
+    req(isTRUE(session$`@fileUploadContext`()$owns(path)))
+
+    source <- tryCatch({
+      sources <- read_json(path, simplifyVector = TRUE)
+      if (!is.list(sources) || length(sources) != 1L) {
+        cli_abort("Choose a JSON export containing one data source.")
+      }
+      # The JSON representation of a missing text value reads back as logical NA.
+      sources <- map_depth(sources, 3L, \(value) if (identical(value, NA)) NA_character_ else value)
+      newSapDataSource(sources)[[1L]]
+    }, error = function(error) {
+      showNotification("Could not import the file. Choose a JSON export containing one data source.", type = "error")
+      NULL
+    })
+    if (is.null(source)) return()
+
+    import_dialog_open(FALSE)
+    removeModal()
+    open_new_data_source(source, title = "Import data source")
+  })
+
+  open_saved_data_source <- function(source_id, copy = FALSE) {
+    req(is_string(source_id))
+    access <- visible_element(user, "data_source")
+    allowed_ids <- if (copy) {
+      unlist(access, use.names = FALSE)
+    } else {
+      c(access$owned, access$shared_write, access$public_write)
+    }
+    if (!source_id %in% allowed_ids) {
+      showNotification("You do not have permission for this action.", type = "error")
+      return()
+    }
+
+    source <- tryCatch(
+      read_json(here("storage", "data_source", paste0(source_id, ".json")), simplifyVector = TRUE)[[1L]],
+      error = function(error) {
+        showNotification("Could not open the saved data source.", type = "error")
+        NULL
+      }
+    )
+    if (is.null(source)) return()
+
+    visibility <- if (copy) {
+      "private"
+    } else {
+      db$elements |>
+        filter(.data$element_type == "data_source", .data$element_id == .env$source_id) |>
+        pull("visibility")
+    }
+    req(visibility)
+
+    current_data_source(list(
+      id = if (copy) NULL else source_id,
+      source = source,
+      title = if (copy) "Copy data source" else "Edit data source",
+      visibility = visibility,
+      can_change_visibility = copy || source_id %in% access$owned
+    ))
+    nav_select("studio_nav", selected = "dataSourceForm")
+  }
+
+  observeEvent(input$edit_data_source_id, {
+    open_saved_data_source(input$edit_data_source_id)
+  })
+
+  observeEvent(input$copy_data_source_id, {
+    open_saved_data_source(input$copy_data_source_id, copy = TRUE)
+  })
+
+  observeEvent(input$delete_data_source_id, {
+    source_id <- input$delete_data_source_id
+    req(is_string(source_id))
+    source <- db$elements |>
+      filter(
+        .data$element_type == "data_source",
+        .data$element_id == .env$source_id,
+        .data$owner_id == .env$user
+      ) |>
+      select("name") |>
+      collect()
+
+    if (nrow(source) == 0L) {
+      showNotification("You can only delete a data source you own.", type = "error")
+      return()
+    }
+
+    pending_delete(source_id)
+    showModal(modalDialog(
+      title = "Delete data source?",
+      tags$p("Delete ", tags$strong(source$name[[1L]]), "?"),
+      tags$p("This action is permanent. The data source cannot be recovered after deletion."),
+      footer = tagList(
+        actionButton("cancel_delete_data_source", "Cancel", class = "btn-secondary"),
+        actionButton("confirm_delete_data_source", "Delete permanently", class = "btn-danger")
+      )
+    ))
+  })
+
+  observeEvent(input$cancel_delete_data_source, {
+    pending_delete(NULL)
+    removeModal()
+  })
+
+  observeEvent(input$confirm_delete_data_source, {
+    source_id <- req(pending_delete())
+    pending_delete(NULL)
+    removeModal()
+
+    deleted <- tryCatch({
+      delete_element(type = "data_source", id = source_id, user = user)
+      TRUE
+    }, error = function(error) {
+      showNotification("Could not complete deletion. Check database access and file storage.", type = "error")
+      FALSE
+    })
+
+    data_sources_updated(data_sources_updated() + 1)
+    if (deleted) showNotification("Data source permanently deleted.", type = "message")
+  })
+
+  output$data_source_form_title <- renderText({
+    form <- req(current_data_source())
+    form$title
+  })
+
+  output$data_source_form <- renderUI({
+    form <- req(current_data_source())
+    tagList(
+      if (form$can_change_visibility) {
+        selectInput(
+          "data_source_visibility",
+          "Visibility",
+          choices = set_names(names(data_source_visibility), data_source_visibility),
+          selected = form$visibility,
+          selectize = FALSE,
+          width = "240px"
+        )
+      } else {
+        tags$div(
+          class = "mb-3",
+          tags$div(class = "form-label", "Visibility"),
+          data_source_visibility[[form$visibility]]
+        )
+      },
+      data_source_form(form$source)
+    )
+  })
+
+  observeEvent(input$studio_nav, {
+    if (input$studio_nav != "dataSourceForm") current_data_source(NULL)
+  }, priority = 10)
 
   observeEvent(input$back_to_data_sources, {
-    new_data_source_open(FALSE)
+    current_data_source(NULL)
     nav_select("studio_nav", selected = "dataSources")
   })
 
-  observeEvent(input$save_new_data_source, {
-    req(new_data_source_open(), input$studio_nav == "newDataSource")
+  observe({
+    req(input$studio_nav == "dataSourceForm")
+    form <- req(current_data_source())
+    visibility <- if (form$can_change_visibility) {
+      choice <- input$data_source_visibility
+      req(is_string(choice), choice %in% names(data_source_visibility))
+      choice
+    }
 
     arguments <- data_source_schema |>
       unlist(use.names = FALSE) |>
@@ -95,10 +293,10 @@ server <- function(input, output, session) {
       save_element(
         x = x,
         type = "data_source",
-        id = NULL,
+        id = form$id,
         user = user,
         name = paste0(arguments$dataSourceName, " (", arguments$dataSourceAcronym, ")"),
-        visibility = "private"
+        visibility = visibility
       )
       TRUE
     }, error = function(error) {
@@ -110,112 +308,10 @@ server <- function(input, output, session) {
     })
     if (!saved) return()
 
-    new_data_source_open(FALSE)
+    current_data_source(NULL)
     data_sources_updated(data_sources_updated() + 1)
     nav_select("studio_nav", selected = "dataSources")
     showNotification("Data source saved.", type = "message")
-  })
-
-  show_data_source_modal <- function(source_id, source) {
-    current_data_source(source_id)
-
-    showModal(modalDialog(
-      title = "Edit data source",
-      textInput(
-        "data_source_name",
-        "Name",
-        value = source$data_source_name[[1]]
-      ),
-      textInput(
-        "data_source_file",
-        "File reference",
-        value = if (is.na(source$data_source_file[[1]])) {
-          ""
-        } else {
-          source$data_source_file[[1]]
-        }
-      ),
-      footer = tagList(
-        modalButton("Cancel"),
-        actionButton("save_data_source", "Save", class = "btn-primary")
-      ),
-      easyClose = FALSE
-    ))
-  }
-
-  observeEvent(input$edit_data_source_id, {
-    source_id <- as.character(input$edit_data_source_id)
-    access <- visible_element(user, "data_source")
-    can_edit <- source_id %in% c(
-      access$owned,
-      access$shared_write,
-      access$public_write
-    )
-
-    if (!can_edit) {
-      showNotification("You do not have permission to edit this data source.", type = "error")
-      return()
-    }
-
-    source <- db$data_source |>
-      filter(.data$data_source_id == .env$source_id) |>
-      collect()
-
-    if (nrow(source) != 1) {
-      showNotification("The data source could not be found.", type = "error")
-      return()
-    }
-
-    show_data_source_modal(source_id, source)
-  })
-
-  observeEvent(input$save_data_source, {
-    source_id <- req(current_data_source())
-
-    source_name <- trimws(input$data_source_name)
-    if (!nzchar(source_name)) {
-      showNotification("Enter a name for the data source.", type = "error")
-      return()
-    }
-
-    source_file <- trimws(input$data_source_file)
-    if (!nzchar(source_file)) source_file <- NA_character_
-
-    access <- visible_element(user, "data_source")
-    can_edit <- source_id %in% c(
-      access$owned,
-      access$shared_write,
-      access$public_write
-    )
-
-    if (!can_edit) {
-      showNotification("You no longer have permission to edit this data source.", type = "error")
-      removeModal()
-      return()
-    }
-
-    rows_updated <- dbExecute(
-      con,
-      paste0(
-        "UPDATE ", schema, ".data_source ",
-        "SET data_source_name = $1, data_source_file = $2, ",
-        "updated_at = CURRENT_TIMESTAMP ",
-        "WHERE data_source_id = $3 AND (owner_id = $4 OR visibility = 'public_write' ",
-        "OR EXISTS (SELECT 1 FROM ", schema, ".permissions ",
-        "WHERE element = 'data_source' AND element_id = $3 AND user_id = $4 ",
-        "AND permission = 'write'))"
-      ),
-      params = list(source_name, source_file, source_id, user)
-    )
-
-    if (rows_updated != 1) {
-      showNotification("The data source was not updated.", type = "error")
-      removeModal()
-      return()
-    }
-
-    removeModal()
-    data_sources_updated(data_sources_updated() + 1)
-    showNotification("Data source saved.", type = "message")
-  })
+  }) |>
+    bindEvent(input$save_data_source, input$save_data_source_top, ignoreInit = TRUE)
 }

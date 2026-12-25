@@ -15,7 +15,14 @@ data_source_schema <- list(
   )
 )
 
-data_source_form <- function() {
+data_source_visibility <- c(
+  private = "Private",
+  public_read = "Public read",
+  public_write = "Public write"
+)
+
+data_source_form <- function(source = list()) {
+  values <- list_flatten(source, name_spec = "{inner}")
   section_labels <- c(
     administrative_details = "Administrative details",
     data_collection = "Data collection",
@@ -58,17 +65,19 @@ data_source_form <- function() {
         class = "studio-source-form-fields",
         map(fields, \(field) {
           label <- field_labels[[field]]
+          key <- tolower(gsub("([a-z])([A-Z])", "\\1_\\2", field))
+          value <- coalesce(as.character(values[[key]] %||% ""), "")
           if (field %in% single_line_fields) {
             compulsory <- field %in% compulsory_fields
             if (compulsory) label <- paste(label, "*")
-            control <- textInput(field, label, width = "100%")
+            control <- textInput(field, label, value = value, width = "100%")
             if (compulsory) {
               control <- htmltools::tagQuery(control)$find("input")$
                 addAttrs(required = NA)$allTags()
             }
             control
           } else {
-            textAreaInput(field, label, width = "100%", rows = 3, resize = "vertical")
+            textAreaInput(field, label, value = value, width = "100%", rows = 3, resize = "vertical")
           }
         })
       )
@@ -206,67 +215,120 @@ create_element <- function(type, id, name, owner_id, visibility) {
     params = list(type, id, name, owner_id, visibility)
   )
 }
+update_element <- function(type, id, user, name, visibility = NULL) {
+  rows_updated <- dbExecute(
+    conn = con,
+    statement = paste(
+      "UPDATE", db_name(table = "elements"), "AS element",
+      "SET name = COALESCE($1, element.name), updated_at = CURRENT_TIMESTAMP,",
+      "visibility = CASE WHEN element.owner_id = $4",
+      "THEN COALESCE($5, element.visibility) ELSE element.visibility END",
+      "WHERE element.element_type = $2 AND element.element_id = $3",
+      "AND (element.owner_id = $4 OR element.visibility = 'public_write' OR EXISTS (",
+      "SELECT 1 FROM", db_name(table = "permissions"), "AS access_grant",
+      "WHERE access_grant.element_type = element.element_type AND access_grant.element_id = element.element_id",
+      "AND access_grant.user_id = $4 AND access_grant.permission = 'write'))"
+    ),
+    params = list(name %||% NA_character_, type, id, user, visibility %||% NA_character_)
+  )
+  if (rows_updated == 0L) {
+    cli_abort("The element is unavailable or you do not have permission to edit it.")
+  }
+}
 save_element <- function(x, type, id, user, name, visibility) {
   allocate_id <- is.null(id)
   if (allocate_id) {
     id <- get_id(type = type)
   }
   path <- here("storage", type, paste0(id, ".json"))
+  directory <- dirname(path)
+  dir.create(directory, recursive = TRUE, showWarnings = FALSE, mode = "0700")
+  staged_path <- tempfile(tmpdir = directory)
+  backup_path <- tempfile(tmpdir = directory, fileext = ".backup")
+  on.exit(unlink(staged_path), add = TRUE)
 
-  if (allocate_id || !element_exists(id)) {
-    directory <- dirname(path)
-    dir.create(directory, recursive = TRUE, showWarnings = FALSE, mode = "0700")
-    staged_path <- tempfile(tmpdir = directory)
-    on.exit(unlink(staged_path), add = TRUE)
+  write_json(x = x, path = staged_path)
+  if (!Sys.chmod(staged_path, mode = "0600")) {
+    cli_abort("Could not set private permissions on the element file.")
+  }
 
-    write_json(x = x, path = staged_path)
-    if (!Sys.chmod(staged_path, mode = "0600")) {
-      cli_abort("Could not set private permissions on the element file.")
+  published <- FALSE
+  committed <- FALSE
+  on.exit({
+    if (published && !committed) {
+      if (allocate_id) {
+        unlink(path)
+      } else {
+        file.rename(backup_path, path)
+      }
+    } else {
+      unlink(backup_path)
     }
+  }, add = TRUE)
 
-    published <- FALSE
-    committed <- FALSE
-    on.exit({
-      if (published && !committed) unlink(path)
-    }, add = TRUE)
-
-    dbWithTransaction(con, {
+  dbWithTransaction(con, {
+    if (allocate_id) {
       create_element(type = type, id = id, name = name, owner_id = user, visibility = visibility)
       # Publish without replacing any file already associated with the ID.
       if (!suppressWarnings(file.link(staged_path, path))) {
         cli_abort("Could not publish the element file.")
       }
-      published <- TRUE
-    })
-    committed <- TRUE
-    return(invisible(id))
-  }
+    } else {
+      update_element(type = type, id = id, user = user, name = name, visibility = visibility)
+      if (!suppressWarnings(file.link(path, backup_path)) || !file.rename(staged_path, path)) {
+        cli_abort("Could not replace the element file.")
+      }
+    }
+    published <- TRUE
+  })
+  committed <- TRUE
+  invisible(id)
+}
+delete_element <- function(type, id, user) {
+  path <- here("storage", type, paste0(id, ".json"))
+  staged_path <- tempfile(".delete-", tmpdir = dirname(path))
+  restore_file <- FALSE
+  on.exit({
+    if (restore_file) file.rename(staged_path, path)
+  })
 
-  # export
-  write_json(x = x, path = path)
+  dbWithTransaction(con, {
+    owned <- dbGetQuery(
+      con,
+      paste(
+        "SELECT 1 FROM", db_name(table = "elements"),
+        "WHERE element_type = $1 AND element_id = $2 AND owner_id = $3 FOR UPDATE"
+      ),
+      params = list(type, id, user)
+    )
+    if (nrow(owned) == 0L) {
+      cli_abort("Only the owner can delete this element.")
+    }
 
-  # updated time (and name)
-  if (is.null(name)) {
     dbExecute(
-      conn = con,
-      statement = paste0(
-        "UPDATE ", schema, ".elements ",
-        "SET updated_at = CURRENT_TIMESTAMP ",
-        "WHERE element_id = $1"
-      ),
-      params = list(id)
+      con,
+      paste("DELETE FROM", db_name(table = "permissions"), "WHERE element_type = $1 AND element_id = $2"),
+      params = list(type, id)
     )
-  } else {
     dbExecute(
-      conn = con,
-      statement = paste0(
-        "UPDATE ", schema, ".elements ",
-        "SET name = $2, updated_at = CURRENT_TIMESTAMP ",
-        "WHERE element_id = $1"
-      ),
-      params = list(id, name)
+      con,
+      paste("DELETE FROM", db_name(table = "elements"), "WHERE element_type = $1 AND element_id = $2 AND owner_id = $3"),
+      params = list(type, id, user)
     )
+
+    if (file.exists(path)) {
+      if (!file.rename(path, staged_path)) {
+        cli_abort("Could not remove the saved element file.")
+      }
+      restore_file <- TRUE
+    }
+  })
+
+  restore_file <- FALSE
+  if (unlink(staged_path) != 0L) {
+    cli_abort("The element record was deleted, but the saved file could not be removed.")
   }
+  invisible(id)
 }
 element_data <- function(id) {
   db$elements |>
@@ -285,9 +347,12 @@ data_source_action <- function(label, glyph, available, class, source_id = NULL)
       title = label,
       `aria-label` = label,
       `data-source-id` = source_id,
-      onclick = if (identical(label, "Edit")) {
-        "Shiny.setInputValue('edit_data_source_id', this.dataset.sourceId, {priority: 'event'});"
-      },
+      onclick = switch(
+        label,
+        Edit = "Shiny.setInputValue('edit_data_source_id', this.dataset.sourceId, {priority: 'event'});",
+        Copy = "Shiny.setInputValue('copy_data_source_id', this.dataset.sourceId, {priority: 'event'});",
+        Delete = "Shiny.setInputValue('delete_data_source_id', this.dataset.sourceId, {priority: 'event'});"
+      ),
       icon(glyph)
     )
   } else {
@@ -295,10 +360,21 @@ data_source_action <- function(label, glyph, available, class, source_id = NULL)
   }
 }
 
-data_source_row <- function(name, id, access) {
+data_source_row <- function(name, id, access, visibility) {
+  visibility_label <- data_source_visibility[[visibility]]
   tags$li(
     class = "studio-source-row",
-    tags$span(class = "studio-source-name", name),
+    tags$span(
+      class = "studio-source-name",
+      tags$span(
+        class = paste("studio-source-visibility", paste0("studio-visibility-", visibility)),
+        role = "img",
+        title = visibility_label,
+        `aria-label` = visibility_label,
+        icon(switch(visibility, private = "lock", public_read = "eye", public_write = "pen"))
+      ),
+      tags$span(name)
+    ),
     tags$div(
       class = "studio-source-actions",
       data_source_action(
@@ -308,9 +384,15 @@ data_source_row <- function(name, id, access) {
         "btn-outline-secondary",
         source_id = id
       ),
-      data_source_action("Copy", "copy", TRUE, "btn-outline-secondary"),
-      data_source_action("Delete", "xmark", access == "owned", "btn-outline-danger"),
-      data_source_action("Export", "download", TRUE, "btn-outline-secondary"),
+      data_source_action("Copy", "copy", TRUE, "btn-outline-secondary", source_id = id),
+      data_source_action("Delete", "xmark", access == "owned", "btn-outline-danger", source_id = id),
+      downloadLink(
+        paste0("export_data_source_", id),
+        label = icon("download"),
+        class = "btn btn-sm btn-outline-secondary",
+        title = "Export",
+        `aria-label` = "Export"
+      ),
       data_source_action("Share", "arrow-up-from-bracket", access == "owned", "btn-outline-secondary")
     )
   )

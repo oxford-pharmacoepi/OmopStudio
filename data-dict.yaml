@@ -102,7 +102,8 @@ tables:
         details: >
           private is visible only to its owner and explicitly permitted users;
           public_read allows all authenticated users to read; public_write
-          allows all authenticated users to read and write.
+          allows all authenticated users to read and write. Only the owner can
+          change visibility. New and copied data sources default to private.
 
   - name: permissions
     description: One row per explicit user's permission on an application element.

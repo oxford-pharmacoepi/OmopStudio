@@ -44,10 +44,10 @@ page_navbar(
       tags$section(
         class = "studio-grid",
         `aria-label` = "OmopStudio sections",
-        studio_card("Data sources", "Connect and manage your data sources.", "dataSources", "01"),
-        studio_card("Codelists", "Create and organise reusable codelists.", "codelists", "02"),
-        studio_card("Cohorts", "Define and manage research cohorts.", "cohorts", "03"),
-        studio_card("Studies", "Bring your research work together.", "studies", "04")
+        studio_card("Data sources", "Connect and manage your data sources.", "dataSources", icon("database")),
+        studio_card("Codelists", "Create and organise reusable codelists.", "codelists", icon("list-check")),
+        studio_card("Cohorts", "Define and manage research cohorts.", "cohorts", icon("users")),
+        studio_card("Studies", "Bring your research work together.", "studies", icon("clipboard-list"))
       )
     )
   ),
@@ -60,32 +60,40 @@ page_navbar(
       tags$div(
         class = "studio-source-heading",
         tags$h1("Data sources"),
-        actionButton(
-          "new_data_source",
-          tagList(tags$span(`aria-hidden` = "true", "+"), " New data source"),
-          class = "btn-primary"
+        tags$div(
+          class = "d-flex flex-wrap gap-2",
+          actionButton("import_data_source", "Import", icon = icon("upload"), class = "btn-outline-secondary"),
+          actionButton(
+            "new_data_source",
+            tagList(tags$span(`aria-hidden` = "true", "+"), " New data source"),
+            class = "btn-primary"
+          )
         )
       ),
       uiOutput("data_source_sections")
     )
   ),
   nav_panel_hidden(
-    value = "newDataSource",
+    value = "dataSourceForm",
     tags$main(
       class = "studio-section",
       tags$div(
         class = "studio-source-heading",
-        tags$h1("New data source"),
-        actionButton(
-          "back_to_data_sources",
-          "Back to data sources",
-          class = "btn-outline-secondary"
+        tags$h1(textOutput("data_source_form_title", inline = TRUE)),
+        tags$div(
+          class = "d-flex flex-wrap gap-2",
+          actionButton(
+            "back_to_data_sources",
+            "Back to data sources",
+            class = "btn-outline-secondary"
+          ),
+          actionButton("save_data_source_top", "Save", class = "btn-primary")
         )
       ),
-      uiOutput("new_data_source_form"),
+      uiOutput("data_source_form"),
       tags$div(
         class = "d-flex justify-content-end",
-        actionButton("save_new_data_source", "Save", class = "btn-primary")
+        actionButton("save_data_source", "Save", class = "btn-primary")
       )
     )
   ),
