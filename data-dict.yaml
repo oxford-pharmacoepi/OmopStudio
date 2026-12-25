@@ -55,7 +55,7 @@ tables:
         description: Time the local OmopStudio user record was last updated.
         range: [2026-01-01T00:00:00, .inf]
 
-  - name: data_sources
+  - name: data_source
     description: One row per researcher-managed data source registered in OmopStudio.
     columns:
       - name: data_source_id
@@ -92,25 +92,32 @@ tables:
         range: [2026-01-01T00:00:00, .inf]
       - name: visibility
         type: enum
-        values: [private, public]
+        values: [private, public_read, public_write]
         constraints: [required]
-        description: Whether all authenticated users may read this data source or only permitted users.
-        details: Public grants read access; it does not grant write access.
+        description: Access level for this data source.
+        details: >
+          private is visible only to its owner and explicitly permitted users;
+          public_read allows all authenticated users to read; public_write
+          allows all authenticated users to read and write.
 
   - name: permissions
     description: One row per explicit user's permission on an application element.
     details: >
-      element IDs carry a type prefix (ds-, cd-, ch-, an-), so a separate
-      element_type column is not stored. The pair (element_id, user_id) is the
-      composite primary key, allowing at most one permission per user and
-      element. PostgreSQL cannot enforce a conventional foreign key from this
-      polymorphic element_id to multiple component tables; the application
-      must validate that the referenced element exists.
+      The pair (element, element_id, user_id) is the composite primary key,
+      allowing at most one permission per user and element. PostgreSQL cannot
+      enforce a conventional foreign key from this polymorphic reference to
+      multiple component tables; the application must validate that the
+      referenced element exists.
     columns:
+      - name: element
+        type: enum
+        values: [data_source, codelist, cohort, analysis]
+        constraints: [primary_key]
+        description: Kind of application element to which the permission applies.
       - name: element_id
         type: string
         constraints: [primary_key]
-        description: Prefixed identifier of the element to which the permission applies; part of the composite primary key.
+        description: Identifier of the element to which the permission applies; part of the composite primary key.
         examples: [ds-129, cd-001, ch-001, an-001]
       - name: user_id
         type: string
@@ -145,7 +152,7 @@ tables:
         range: [1, .inf]
 
 relationships:
-  - join: data_sources.owner_id = users.user_id
+  - join: data_source.owner_id = users.user_id
     cardinality: many-to-one
     description: Each data source has one owner.
   - join: permissions.user_id = users.user_id

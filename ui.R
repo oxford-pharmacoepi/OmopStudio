@@ -80,7 +80,6 @@ page_navbar(
         class = "studio-source-heading",
         tags$div(
           tags$h1("Data sources"),
-          tags$p("Your data sources and their connection details.")
         ),
         tags$button(
           type = "button",
