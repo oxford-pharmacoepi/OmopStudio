@@ -31,23 +31,32 @@ update_counter <- function(type, num) {
   dbExecute(
     conn = con,
     statement = paste0(
-      "UPDATE ", schema, ".id_counters\nSET next_value = ", num,
-      "\nWHERE element_type = '", type, "';"
-    )
+      "UPDATE ", schema, ".counter ",
+      "SET next_value = $1 WHERE element_type = $2"
+    ),
+    params = list(num, type)
   )
   invisible(TRUE)
 }
 get_id <- function(type) {
-  id <- read_table("id_counters") |>
-    filter(.data$element_type == .env$type) |>
-    pull("next_value") |>
+  id <- dbGetQuery(
+    conn = con,
+    statement = paste0(
+      "UPDATE ", schema, ".counter ",
+      "SET next_value = next_value + 1 ",
+      "WHERE element_type = $1 ",
+      "RETURNING next_value - 1 AS allocated_id"
+    ),
+    params = list(type)
+  ) |>
+    pull("allocated_id") |>
     as.integer()
-  update_counter(type, id+1)
+
   sprintf("%s-%05i", prefix(type), id)
 }
 reset_counters <- function() {
   c("data_source", "cohort", "analysis", "codelist") |>
-    map(\(x) update_counter(x, id = 1))
+    map(\(x) update_counter(x, num = 1))
 }
 visible_element <- function(user, type) {
   owned <- db$elements |>
@@ -116,14 +125,6 @@ save_element <- function(x, type, id, user, name, visibility) {
   # updated time (and name)
   exists <- element_exists(id)
   if (exists) {
-    create_element(
-      type = type_from_id(id),
-      id = id,
-      name = name,
-      owner_id = user,
-      visibility = visibility
-    )
-  } else {
     if (is.null(name)) {
       dbExecute(
         conn = con,
@@ -145,6 +146,14 @@ save_element <- function(x, type, id, user, name, visibility) {
         params = list(id, name)
       )
     }
+  } else {
+    create_element(
+      type = type,
+      id = id,
+      name = name,
+      owner_id = user,
+      visibility = visibility
+    )
   }
 }
 element_data <- function(id) {
