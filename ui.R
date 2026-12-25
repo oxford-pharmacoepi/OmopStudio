@@ -17,37 +17,6 @@ studio_card <- function(title, description, value, icon) {
   )
 }
 
-data_source_action <- function(label, available, class) {
-  if (available) {
-    tags$button(
-      type = "button",
-      class = paste("btn btn-sm", class),
-      label
-    )
-  } else {
-    tags$span(class = "studio-action-placeholder", `aria-hidden` = "true")
-  }
-}
-
-data_source_row <- function(name, id, access) {
-  tags$li(
-    class = "studio-source-row",
-    tags$span(
-      class = "studio-source-name",
-      name,
-      tags$span(class = "studio-source-id", paste0(" (", id, ")"))
-    ),
-    tags$div(
-      class = "studio-source-actions",
-      data_source_action("Edit", access %in% c("owned", "shared_write", "public_write"), "btn-outline-secondary"),
-      data_source_action("Copy", TRUE, "btn-outline-secondary"),
-      data_source_action("Delete", access == "owned", "btn-outline-danger"),
-      data_source_action("Export", TRUE, "btn-outline-secondary"),
-      data_source_action("Share", access == "owned", "btn-outline-secondary")
-    )
-  )
-}
-
 page_navbar(
   title = tags$span(
     class = "studio-brand",
@@ -90,17 +59,30 @@ page_navbar(
       class = "studio-section",
       tags$div(
         class = "studio-source-heading",
-        tags$div(
-          tags$h1("Data sources"),
-        ),
-        tags$button(
-          type = "button",
-          class = "btn btn-primary",
-          tags$span(`aria-hidden` = "true", "+"),
-          " New data source"
+        tags$h1("Data sources"),
+        actionButton(
+          "new_data_source",
+          tagList(tags$span(`aria-hidden` = "true", "+"), " New data source"),
+          class = "btn-primary"
         )
       ),
       uiOutput("data_source_sections")
+    )
+  ),
+  nav_panel_hidden(
+    value = "newDataSource",
+    tags$main(
+      class = "studio-section",
+      tags$div(
+        class = "studio-source-heading",
+        tags$h1("New data source"),
+        actionButton(
+          "back_to_data_sources",
+          "Back to data sources",
+          class = "btn-outline-secondary"
+        )
+      ),
+      uiOutput("new_data_source_form")
     )
   ),
   # codelists ----

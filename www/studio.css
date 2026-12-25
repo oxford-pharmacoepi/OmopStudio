@@ -54,11 +54,17 @@ body { background: var(--paper); color: var(--ink); }
 .studio-source-actions { display: grid; grid-template-columns: repeat(5, 66px); align-items: center; gap: 7px; }
 .studio-source-actions .btn { width: 66px; }
 .studio-action-placeholder { width: 66px; height: 31px; display: inline-block; }
+.studio-source-form-section { margin-bottom: 16px; padding: clamp(16px, 3vw, 24px); border: 1px solid var(--line); border-radius: 9px; background: #fff; }
+.studio-source-form-section h2 { margin: 0 0 18px; color: var(--oxford); font-size: 20px; }
+.studio-source-form-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
+.studio-source-form-fields .shiny-input-container { margin: 0; }
+.studio-source-form-fields .shiny-input-container:last-child:nth-child(odd) { grid-column: 1 / -1; }
 @media (max-width: 680px) {
   .studio-home { margin-top: 42px; }
   .studio-grid { grid-template-columns: 1fr; }
   .studio-user { display: none; }
   .studio-source-heading { align-items: flex-start; flex-direction: column; }
+  .studio-source-form-fields { grid-template-columns: 1fr; }
   .studio-source-row { align-items: flex-start; flex-direction: column; }
   .studio-source-actions { justify-content: start; }
 }
