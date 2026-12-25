@@ -7,6 +7,7 @@ library(here)
 library(purrr)
 library(dplyr)
 library(rlang)
+library(jsonlite)
 
 db_name <- "omop_studio"
 db_host <- "127.0.0.1"
