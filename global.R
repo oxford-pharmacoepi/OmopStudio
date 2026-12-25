@@ -10,11 +10,15 @@ library(rlang)
 library(jsonlite)
 library(cli)
 library(OmopSap)
+library(CDMConnector)
 
 source(here("scripts", "functions.R"))
 
 con <- connection()
 schema <- "omop_studio"
 db <- read_tables()
+
+cdm_schema <- "vocabulary_delphi"
+cdm <- cdmFromCon(con = con, cdmSchema = cdm_schema)
 
 user <- "orms0995"
