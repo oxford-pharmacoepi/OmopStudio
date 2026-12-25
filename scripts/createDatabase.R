@@ -1,7 +1,7 @@
 # Create the empty OmopStudio application tables from data-dict.yaml.
 #
 # Configure PGUSER and PGPASSWORD in the local R environment before running.
-# The id_counters rows are allocator metadata, not application or research data.
+# The counter rows are allocator metadata, not application or research data.
 
 library(DBI)
 library(RPostgres)
@@ -81,36 +81,56 @@ primary_key_definition <- function(columns) {
   paste0("PRIMARY KEY (", paste(primary_keys, collapse = ", "), ")")
 }
 
-foreign_key_definition <- function(table_name, column) {
-  constraints <- unlist(column$constraints, use.names = FALSE)
-  if (!"foreign_key" %in% constraints) return(character())
-
-  relationship <- dictionary$relationships |>
-    keep(\(relationship) {
-      join_parts <- strsplit(relationship$join, " = ", fixed = TRUE)[[1]]
-      any(map_lgl(join_parts, \(part) {
-        table_column <- strsplit(trimws(part), ".", fixed = TRUE)[[1]]
-        identical(table_column, c(table_name, column$name))
-      }))
-    })
-
-  if (length(relationship) != 1) {
-    cli_abort(
-      "Expected one relationship for foreign key {.val {table_name}.{column$name}}."
-    )
+parse_join_side <- function(side) {
+  table_column <- strsplit(trimws(side), ".", fixed = TRUE)[[1]]
+  if (length(table_column) != 2) {
+    cli_abort("Relationship sides must use table.column names: {.val {side}}")
   }
+  table_column
+}
 
-  join_parts <- strsplit(relationship[[1]]$join, " = ", fixed = TRUE)[[1]]
-  target <- keep(join_parts, \(part) {
-    table_column <- strsplit(trimws(part), ".", fixed = TRUE)[[1]]
-    !identical(table_column, c(table_name, column$name))
-  })[[1]]
-  target <- strsplit(trimws(target), ".", fixed = TRUE)[[1]]
+parse_relationship_join <- function(join) {
+  sides <- strsplit(join, " = ", fixed = TRUE)[[1]]
+  if (length(sides) != 2) {
+    cli_abort("Relationship joins must use table.column = table.column: {.val {join}}")
+  }
+  list(from = parse_join_side(sides[[1]]), to = parse_join_side(sides[[2]]))
+}
 
-  paste0(
-    "FOREIGN KEY (", quote_name(column$name), ") REFERENCES ",
-    qualified_name(target[[1]]), " (", quote_name(target[[2]]), ")"
-  )
+foreign_key_definitions <- function(table_name, columns) {
+  dictionary$relationships |>
+    map(function(relationship) {
+      joins <- unlist(relationship$join, use.names = FALSE)
+      if (length(joins) == 0) return(character())
+
+      pairs <- map(joins, parse_relationship_join)
+      from_tables <- map_chr(pairs, \(pair) pair$from[[1]])
+      to_tables <- map_chr(pairs, \(pair) pair$to[[1]])
+      if (!all(from_tables == from_tables[[1]]) || !all(to_tables == to_tables[[1]])) {
+        cli_abort("A composite relationship must use one source and one target table.")
+      }
+      if (table_name != from_tables[[1]]) return(character())
+
+      from_columns <- map_chr(pairs, \(pair) pair$from[[2]])
+      to_columns <- map_chr(pairs, \(pair) pair$to[[2]])
+      for (column_name in from_columns) {
+        column <- keep(columns, \(column) identical(column$name, column_name))
+        if (length(column) != 1) {
+          cli_abort("Unknown relationship column {.val {table_name}.{column_name}}.")
+        }
+        constraints <- unlist(column[[1]]$constraints, use.names = FALSE)
+        if (!"foreign_key" %in% constraints) {
+          cli_abort("Relationship column {.val {table_name}.{column_name}} is not marked foreign_key.")
+        }
+      }
+
+      paste0(
+        "FOREIGN KEY (", paste(map_chr(from_columns, quote_name), collapse = ", "), ") REFERENCES ",
+        qualified_name(to_tables[[1]]), " (",
+        paste(map_chr(to_columns, quote_name), collapse = ", "), ")"
+      )
+    }) |>
+    flatten_chr()
 }
 
 dbExecute(con, paste("CREATE SCHEMA IF NOT EXISTS", quote_name(schema_name)))
@@ -119,10 +139,7 @@ walk(dictionary$tables, \(table) {
   definitions <- c(
     map_chr(table$columns, column_definition),
     primary_key_definition(table$columns),
-    map(table$columns, \(column) {
-      foreign_key_definition(table$name, column)
-    }) |>
-      flatten_chr()
+    foreign_key_definitions(table$name, table$columns)
   ) |>
     discard(is.na)
 
@@ -136,7 +153,7 @@ walk(dictionary$tables, \(table) {
 })
 
 # Preserve existing values when rerunning after IDs have been allocated.
-counter_table <- qualified_name("id_counters")
+counter_table <- qualified_name("counter")
 dbExecute(
   con,
   paste0(

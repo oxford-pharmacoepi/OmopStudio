@@ -3,9 +3,9 @@ $learn_more: https://data-dict.tidyverse.org/
 name: omopstudio
 label: OmopStudio application data
 description: >
-  Initial application metadata model for users, data sources, and
-  per-element permissions. Research data files may be stored separately
-  and referenced by storage key.
+  Initial application metadata model for users, elements, and per-element
+  permissions. Research data files may be stored separately and referenced by
+  the fle field.
 details: >
   This is a first draft, not yet a production authorization or file-storage
   design. User IDs are expected to come from the trusted HDS Platform
@@ -55,46 +55,54 @@ tables:
         description: Time the local OmopStudio user record was last updated.
         range: [2026-01-01T00:00:00, .inf]
 
-  - name: data_source
-    description: One row per researcher-managed data source registered in OmopStudio.
+  - name: elements
+    description: One row per researcher-managed OmopStudio element.
+    details: >
+      Element IDs are unique within each element type. The pair
+      (element_type, element_id) is the composite primary key.
     columns:
-      - name: data_source_id
+      - name: element_id
         type: string
         constraints: [primary_key]
-        description: Stable identifier with the ds- prefix and a database-allocated integer suffix.
-        examples: [ds-129, ds-130]
-      - name: data_source_name
+        description: Identifier of the element; unique within its element type.
+        examples: [ds-00001, cd-00001, ch-00001, an-00001]
+      - name: element_type
+        type: enum
+        values: [data_source, codelist, cohort, analysis]
+        constraints: [primary_key]
+        description: Kind of OmopStudio element.
+      - name: name
         type: string
         constraints: [required]
-        description: Display name for the source, initially derived from the imported file when possible.
-        examples: [Hospital OMOP, Synthetic Demo]
-      - name: data_source_file
+        description: Display name for the element.
+        examples: [Hospital OMOP, Example codelist]
+      - name: fle
         type: string
-        description: Managed storage key or URI for the file containing the source data or source identifier.
-        details: Do not store credentials in this field. Exact storage location and file format remain to be selected.
-        examples: [data-sources/ds-001.csv, data-sources/ds-002.json]
+        description: File-related value associated with the element.
+        details: Do not store credentials or host-specific paths in this field.
+        examples: [elements/ds-00001.csv, elements/cd-00001.json]
       - name: owner_id
         type: string
         constraints: [required, foreign_key]
-        description: user_id of the person who created and owns this data source.
+        description: user_id of the person who created and owns this element.
         examples: [hds-user-001, hds-user-002]
       - name: created_at
         type: datetime
         time_zone: UTC
         constraints: [required]
-        description: Time the data source record was created.
+        description: Time the element record was created.
         range: [2026-01-01T00:00:00, .inf]
       - name: updated_at
         type: datetime
         time_zone: UTC
         constraints: [required]
-        description: Time the data source record was last updated.
+        description: Time the element record was last updated.
         range: [2026-01-01T00:00:00, .inf]
       - name: visibility
         type: enum
         values: [private, public_read, public_write]
         constraints: [required]
-        description: Access level for this data source.
+        description: Access level for this element.
         details: >
           private is visible only to its owner and explicitly permitted users;
           public_read allows all authenticated users to read; public_write
@@ -103,22 +111,20 @@ tables:
   - name: permissions
     description: One row per explicit user's permission on an application element.
     details: >
-      The pair (element, element_id, user_id) is the composite primary key,
-      allowing at most one permission per user and element. PostgreSQL cannot
-      enforce a conventional foreign key from this polymorphic reference to
-      multiple component tables; the application must validate that the
-      referenced element exists.
+      The pair (element_type, element_id, user_id) is the composite primary
+      key, allowing at most one permission per user and element. The element
+      columns have a composite foreign key to elements.
     columns:
-      - name: element
-        type: enum
-        values: [data_source, codelist, cohort, analysis]
-        constraints: [primary_key]
-        description: Kind of application element to which the permission applies.
       - name: element_id
         type: string
-        constraints: [primary_key]
-        description: Identifier of the element to which the permission applies; part of the composite primary key.
-        examples: [ds-129, cd-001, ch-001, an-001]
+        constraints: [primary_key, foreign_key]
+        description: Identifier of the element receiving the permission.
+        examples: [ds-00001, cd-00001, ch-00001, an-00001]
+      - name: element_type
+        type: enum
+        values: [data_source, codelist, cohort, analysis]
+        constraints: [primary_key, foreign_key]
+        description: Kind of application element to which the permission applies.
       - name: user_id
         type: string
         constraints: [primary_key, foreign_key]
@@ -130,15 +136,13 @@ tables:
         constraints: [required]
         description: Granted access level for this user and element.
 
-  - name: id_counters
+  - name: counter
     description: One row per element type tracking the next integer suffix to allocate.
     details: >
       Allocate IDs inside PostgreSQL using an atomic update that returns the
       allocated value, so concurrent sessions cannot receive the same suffix.
       The application adds the corresponding prefix (ds-, cd-, ch-, or an-).
-      Seed the data_source row with next_value 129 because suffixes 1 through
-      128 have already been supplied. Seed the other types with their agreed
-      starting values before enabling ID allocation.
+      Seed each element type with next_value 1.
     columns:
       - name: element_type
         type: enum
@@ -152,9 +156,14 @@ tables:
         range: [1, .inf]
 
 relationships:
-  - join: data_source.owner_id = users.user_id
+  - join: elements.owner_id = users.user_id
     cardinality: many-to-one
-    description: Each data source has one owner.
+    description: Each element has one owner.
+  - join:
+      - permissions.element_type = elements.element_type
+      - permissions.element_id = elements.element_id
+    cardinality: many-to-one
+    description: Each permission refers to one element.
   - join: permissions.user_id = users.user_id
     cardinality: many-to-one
     description: Each permission grant belongs to one user.
