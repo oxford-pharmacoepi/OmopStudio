@@ -302,7 +302,7 @@ server <- function(input, output, session) {
         selectInput(
           "data_source_visibility",
           "Visibility",
-          choices = set_names(names(data_source_visibility), data_source_visibility),
+          choices = set_names(names(visibility_options), visibility_options),
           selected = form$visibility,
           selectize = FALSE,
           width = "240px"
@@ -311,7 +311,7 @@ server <- function(input, output, session) {
         tags$div(
           class = "mb-3",
           tags$div(class = "form-label", "Visibility"),
-          data_source_visibility[[form$visibility]]
+          visibility_options[[form$visibility]]
         )
       },
       data_source_form(form$source)
@@ -332,7 +332,7 @@ server <- function(input, output, session) {
     form <- req(current_data_source())
     visibility <- if (form$can_change_visibility) {
       choice <- input$data_source_visibility
-      req(is_string(choice), choice %in% names(data_source_visibility))
+      req(is_string(choice), choice %in% names(visibility_options))
       choice
     }
 

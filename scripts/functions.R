@@ -15,7 +15,7 @@ data_source_schema <- list(
   )
 )
 
-data_source_visibility <- c(
+visibility_options <- c(
   private = "Private",
   public_read = "Public read",
   public_write = "Public write"
@@ -107,89 +107,34 @@ read_tables <- function() {
     map(read_table)
 }
 
-classify_codelist <- function(x) {
-  if (all(map_lgl(x, is.numeric))) return(newCodelist(x))
+import_codelist <- function(x) {
+  conceptSet <- tryCatch({
+    importConceptSetExpression(path = x)
+  }, error = function(e) NULL)
 
-  x <- map(x, as_tibble)
-  if (any(map_lgl(x, \(codes) any(c("excluded", "descendants", "mapped") %in% names(codes))))) {
-    return(newConceptSetExpression(x))
+  if (!is.null(codelist)) {
+    codelist <- asCodelistWithDetails(x = conceptSet, cdm = cdm)
+    return(codelist)
   }
 
-  has_details <- map_lgl(x, \(codes) {
-    details <- select(codes, -"concept_id")
-    any(map_lgl(details, \(value) any(!is.na(value) & nzchar(as.character(value)))))
-  })
-  if (any(has_details)) return(newCodelistWithDetails(x))
-  newCodelist(map(x, "concept_id"))
+  # we treat codelist_with_details as bare codelists so we add the details using
+  # the internal vocabulary
+  codelist <- tryCatch({
+    importCodelist(path = x)
+  }, error = function(e) NULL)
+
+  if (!is.null(codelist)) {
+    codelist <- asCodelistWithDetails(x = conceptSet, cdm = cdm)
+    return(codelist)
+  }
+
+  cli_abort(c(x = "Provide a valid file that contains a codelist definition."))
 }
 
 read_codelist_upload <- function(path, filename) {
-  format <- tolower(tools::file_ext(filename))
-  name <- tools::file_path_sans_ext(basename(filename))
-  if (!format %in% c("csv", "json")) cli_abort("Choose a CSV or JSON codelist.")
-
-  if (format == "json") {
-    document <- read_json(path, simplifyVector = TRUE)
-    if (is.numeric(document) || is.data.frame(document)) {
-      document <- set_names(list(document), name)
-    }
-    if (!"concept" %in% names(document$items)) {
-      return(classify_codelist(document))
-    }
-  }
-
-  expression <- suppressWarnings(omopgenerics::importConceptSetExpression(path, type = format))
-  if (length(expression) == 0L) cli_abort("The file does not contain a codelist with concept IDs.")
-  has_rules <- map_lgl(expression, \(codes) any(codes$excluded | codes$descendants | codes$mapped))
-  x <- if (any(has_rules)) {
-    expression
-  } else {
-    classify_codelist(omopgenerics::importCodelistWithDetails(path, type = format))
-  }
-  names(x)[names(x) == tools::file_path_sans_ext(basename(path))] <- name
-  x
-}
-
-expand_concept_rules <- function(rules, vocabulary) {
-  descendant_seeds <- rules$concept_id[rules$descendants]
-  descendants <- vocabulary$concept_ancestor |>
-    filter(.data$ancestor_concept_id %in% .env$descendant_seeds) |>
-    transmute(.data$ancestor_concept_id, concept_id = .data$descendant_concept_id) |>
-    semi_join(filter(vocabulary$concept, is.na(.data$invalid_reason)), by = "concept_id") |>
-    distinct() |>
-    collect()
-
-  mapped_seeds <- rules$concept_id[rules$mapped]
-  mapped_targets <- union(
-    mapped_seeds,
-    descendants$concept_id[descendants$ancestor_concept_id %in% mapped_seeds]
-  )
-  mapped <- vocabulary$concept_relationship |>
-    filter(
-      .data$concept_id_2 %in% .env$mapped_targets,
-      .data$relationship_id == "Maps to",
-      is.na(.data$invalid_reason)
-    ) |>
-    distinct(.data$concept_id_1) |>
-    pull("concept_id_1")
-
-  unique(c(rules$concept_id, descendants$concept_id, mapped))
-}
-
-normalise_codelist <- function(x) {
-  if (inherits(x, "codelist_with_details")) return(asCodelistWithDetails(x))
-
-  dbWithTransaction(con, {
-    vocabulary <- cdmFromCon(con, cdmSchema = cdm_schema, writeSchema = schema, writePrefix = "studio_codes_")
-    if (inherits(x, "concept_set_expression")) {
-      x <- newCodelist(map(x, \(rules) {
-        included <- expand_concept_rules(filter(rules, !.data$excluded), vocabulary)
-        excluded <- expand_concept_rules(filter(rules, .data$excluded), vocabulary)
-        setdiff(included, excluded)
-      }))
-    }
-    asCodelistWithDetails(x, cdm = vocabulary)
-  })
+  codelists <- filename |>
+    map(\(nm) import_codelist(x = file.path(path, nm))) |>
+    bind()
 }
 
 prefix <- function(type) {
@@ -452,7 +397,7 @@ element_action <- function(label, glyph, available, class, id, type) {
 }
 
 element_row <- function(name, id, access, visibility, type) {
-  visibility_label <- data_source_visibility[[visibility]]
+  visibility_label <- visibility_options[[visibility]]
   tags$li(
     class = "studio-source-row",
     tags$span(
