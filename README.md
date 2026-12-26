@@ -70,10 +70,10 @@ See `OMOPSTUDIO_DEPLOYMENT.md` in the sibling `hds-platform` checkout for
 first deployment, verification and rollback.
 
 OmopStudio shares the HDS Keycloak session. The gateway redirects signed-out
-requests to sign-in, supplies the Keycloak subject for ownership, and forwards
-the username and email for the header. The current OAuth2 Proxy profile has no
-picture claim, so the header shows an initial. The sign-out link ends the HDS
-session. The local pilot is for synthetic data.
+requests to sign-in and supplies the Keycloak subject for ownership. The
+header shows the HDS username and available picture, with an initial as
+fallback. Select the username or avatar to manage your profile in Keycloak.
+The sign-out link ends the HDS session. The local pilot is for synthetic data.
 
 ## Development
 

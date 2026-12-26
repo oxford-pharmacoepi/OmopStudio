@@ -28,6 +28,10 @@ page_navbar(
   window_title = "OmopStudio | Health Data Sciences",
   header = tags$head(
     tags$link(rel = "stylesheet", type = "text/css", href = "studio.css"),
+    if (hosted) tagList(
+      tags$link(rel = "stylesheet", href = "/assets/hds-profile.css"),
+      tags$script(src = "/assets/hds-profile.js", defer = NA)
+    ),
     tags$script(HTML("\n      document.addEventListener('click', function (event) {\n        const card = event.target.closest('[data-nav-target]');\n        if (!card) return;\n        event.preventDefault();\n        const value = card.getAttribute('data-nav-target');\n        const tab = document.querySelector('#studio_nav [data-value=\\\"' + value + '\\\"]');\n        if (tab) tab.click();\n      });\n    "))
   ),
   # nav bar ----
@@ -175,10 +179,17 @@ page_navbar(
     )
   ),
   nav_spacer(),
-  # sign in ----
-  if (hosted) nav_item(uiOutput("studio_profile", inline = TRUE)),
   if (hosted) {
-    nav_item(tags$a(class = "studio-signout", href = "/oauth2/sign_out?rd=%2Fsigned-out.html", "Sign out"))
+    nav_item(tags$div(
+      class = "hds-profile", `data-hds-profile` = NA,
+      tags$a(
+        class = "hds-profile-account", href = "/account/", `aria-label` = "Manage account",
+        title = "Manage account",
+        tags$span(class = "hds-profile-avatar", `aria-hidden` = "true", "U"),
+        tags$strong(class = "hds-profile-name", "Account")
+      ),
+      tags$a(class = "hds-profile-signout", href = "/oauth2/sign_out?rd=%2Fsigned-out.html", "Sign out")
+    ))
   },
   footer = tags$footer("Health Data Sciences · University of Oxford")
 )

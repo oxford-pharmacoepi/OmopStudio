@@ -8,15 +8,7 @@ server <- function(input, output, session) {
       return(invisible(NULL))
     }
     username <- session$request$HTTP_X_OMOPSTUDIO_USERNAME %||% "HDS account"
-    email <- session$request$HTTP_X_OMOPSTUDIO_EMAIL
     register_hds_user(user, username)
-    output$studio_profile <- renderUI({
-      tags$span(
-        class = "studio-profile",
-        tags$span(class = "studio-avatar", `aria-hidden` = "true", toupper(substr(username, 1L, 1L))),
-        tags$span(class = "studio-profile-copy", tags$strong(username), tags$span(email))
-      )
-    })
   } else {
     user <- development_user
   }

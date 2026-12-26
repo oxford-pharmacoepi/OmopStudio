@@ -14,12 +14,6 @@ body { background: var(--paper); color: var(--ink); }
 .studio-brand { display: inline-flex; align-items: center; gap: 12px; }
 .studio-brand img { width: 43px; height: 40px; object-fit: contain; }
 .studio-brand strong { font-size: 18px; }
-.studio-profile { display: flex; align-items: center; gap: 8px; color: var(--ink); font-size: 13px; }
-.studio-avatar { display: grid; flex: 0 0 32px; height: 32px; place-items: center; border-radius: 50%; background: var(--hds-light); color: var(--oxford); }
-.studio-profile-copy { display: grid; overflow-wrap: anywhere; }
-.studio-profile-copy > span { color: var(--muted); }
-.studio-signout { color: var(--oxford); font-size: 13px; text-decoration: none; }
-.studio-signout:hover { text-decoration: underline; }
 .studio-home { width: min(100% - 48px, 1040px); margin: 64px auto 80px; }
 .studio-welcome { padding-bottom: 36px; border-bottom: 1px solid var(--line); }
 .studio-eyebrow { color: var(--hds); font-size: 11px; font-weight: 750; letter-spacing: .13em; margin: 0 0 12px; }

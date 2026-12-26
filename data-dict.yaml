@@ -26,8 +26,8 @@ tables:
     details: >
       user_id is the opaque subject from the local Keycloak realm. First
       sign-in creates a row with the ordinary user role. The preferred
-      username is refreshed separately and the email is displayed in the
-      current session.
+      username is refreshed separately. The header reads display fields
+      from the HDS profile endpoint.
     columns:
       - name: user_id
         type: string
