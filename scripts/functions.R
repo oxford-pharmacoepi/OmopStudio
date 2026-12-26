@@ -106,6 +106,92 @@ read_tables <- function() {
     set_names() |>
     map(read_table)
 }
+
+classify_codelist <- function(x) {
+  if (all(map_lgl(x, is.numeric))) return(newCodelist(x))
+
+  x <- map(x, as_tibble)
+  if (any(map_lgl(x, \(codes) any(c("excluded", "descendants", "mapped") %in% names(codes))))) {
+    return(newConceptSetExpression(x))
+  }
+
+  has_details <- map_lgl(x, \(codes) {
+    details <- select(codes, -"concept_id")
+    any(map_lgl(details, \(value) any(!is.na(value) & nzchar(as.character(value)))))
+  })
+  if (any(has_details)) return(newCodelistWithDetails(x))
+  newCodelist(map(x, "concept_id"))
+}
+
+read_codelist_upload <- function(path, filename) {
+  format <- tolower(tools::file_ext(filename))
+  name <- tools::file_path_sans_ext(basename(filename))
+  if (!format %in% c("csv", "json")) cli_abort("Choose a CSV or JSON codelist.")
+
+  if (format == "json") {
+    document <- read_json(path, simplifyVector = TRUE)
+    if (is.numeric(document) || is.data.frame(document)) {
+      document <- set_names(list(document), name)
+    }
+    if (!"concept" %in% names(document$items)) {
+      return(classify_codelist(document))
+    }
+  }
+
+  expression <- suppressWarnings(omopgenerics::importConceptSetExpression(path, type = format))
+  if (length(expression) == 0L) cli_abort("The file does not contain a codelist with concept IDs.")
+  has_rules <- map_lgl(expression, \(codes) any(codes$excluded | codes$descendants | codes$mapped))
+  x <- if (any(has_rules)) {
+    expression
+  } else {
+    classify_codelist(omopgenerics::importCodelistWithDetails(path, type = format))
+  }
+  names(x)[names(x) == tools::file_path_sans_ext(basename(path))] <- name
+  x
+}
+
+expand_concept_rules <- function(rules, vocabulary) {
+  descendant_seeds <- rules$concept_id[rules$descendants]
+  descendants <- vocabulary$concept_ancestor |>
+    filter(.data$ancestor_concept_id %in% .env$descendant_seeds) |>
+    transmute(.data$ancestor_concept_id, concept_id = .data$descendant_concept_id) |>
+    semi_join(filter(vocabulary$concept, is.na(.data$invalid_reason)), by = "concept_id") |>
+    distinct() |>
+    collect()
+
+  mapped_seeds <- rules$concept_id[rules$mapped]
+  mapped_targets <- union(
+    mapped_seeds,
+    descendants$concept_id[descendants$ancestor_concept_id %in% mapped_seeds]
+  )
+  mapped <- vocabulary$concept_relationship |>
+    filter(
+      .data$concept_id_2 %in% .env$mapped_targets,
+      .data$relationship_id == "Maps to",
+      is.na(.data$invalid_reason)
+    ) |>
+    distinct(.data$concept_id_1) |>
+    pull("concept_id_1")
+
+  unique(c(rules$concept_id, descendants$concept_id, mapped))
+}
+
+normalise_codelist <- function(x) {
+  if (inherits(x, "codelist_with_details")) return(asCodelistWithDetails(x))
+
+  dbWithTransaction(con, {
+    vocabulary <- cdmFromCon(con, cdmSchema = cdm_schema, writeSchema = schema, writePrefix = "studio_codes_")
+    if (inherits(x, "concept_set_expression")) {
+      x <- newCodelist(map(x, \(rules) {
+        included <- expand_concept_rules(filter(rules, !.data$excluded), vocabulary)
+        excluded <- expand_concept_rules(filter(rules, .data$excluded), vocabulary)
+        setdiff(included, excluded)
+      }))
+    }
+    asCodelistWithDetails(x, cdm = vocabulary)
+  })
+}
+
 prefix <- function(type) {
   switch (type,
     "data_source" = "ds",
@@ -203,6 +289,13 @@ visible_element <- function(user, type) {
     public_read = public_read,
     public_write = public_write
   )
+}
+visible_element_rows <- function(type, access) {
+  ids <- unlist(access, use.names = FALSE)
+  db$elements |>
+    filter(.data$element_type == .env$type, .data$element_id %in% .env$ids) |>
+    select("element_id", "name", "visibility") |>
+    collect()
 }
 create_element <- function(type, id, name, owner_id, visibility) {
   dbExecute(
@@ -339,19 +432,17 @@ element_exists <- function(id) {
   nrow(element_data(id)) == 1
 }
 
-data_source_action <- function(label, glyph, available, class, source_id = NULL) {
+element_action <- function(label, glyph, available, class, id, type) {
   if (available) {
     tags$button(
       type = "button",
       class = paste("btn btn-sm", class),
       title = label,
       `aria-label` = label,
-      `data-source-id` = source_id,
-      onclick = switch(
-        label,
-        Edit = "Shiny.setInputValue('edit_data_source_id', this.dataset.sourceId, {priority: 'event'});",
-        Copy = "Shiny.setInputValue('copy_data_source_id', this.dataset.sourceId, {priority: 'event'});",
-        Delete = "Shiny.setInputValue('delete_data_source_id', this.dataset.sourceId, {priority: 'event'});"
+      `data-source-id` = id,
+      onclick = paste0(
+        "Shiny.setInputValue('", tolower(label), "_", type,
+        "_id', this.dataset.sourceId, {priority: 'event'});"
       ),
       icon(glyph)
     )
@@ -360,7 +451,7 @@ data_source_action <- function(label, glyph, available, class, source_id = NULL)
   }
 }
 
-data_source_row <- function(name, id, access, visibility) {
+element_row <- function(name, id, access, visibility, type) {
   visibility_label <- data_source_visibility[[visibility]]
   tags$li(
     class = "studio-source-row",
@@ -377,22 +468,56 @@ data_source_row <- function(name, id, access, visibility) {
     ),
     tags$div(
       class = "studio-source-actions",
-      data_source_action(
-        "Edit",
-        "pen-to-square",
-        access %in% c("owned", "shared_write", "public_write"),
-        "btn-outline-secondary",
-        source_id = id
-      ),
-      data_source_action("Copy", "copy", TRUE, "btn-outline-secondary", source_id = id),
-      data_source_action("Delete", "xmark", access == "owned", "btn-outline-danger", source_id = id),
-      downloadLink(
-        paste0("export_data_source_", id),
-        label = icon("download"),
-        class = "btn btn-sm btn-outline-secondary",
-        title = "Export",
-        `aria-label` = "Export"
-      )
+      if (type == "data_source") {
+        element_action("Edit", "pen-to-square", access %in% c("owned", "shared_write", "public_write"), "btn-outline-secondary", id, type)
+      },
+      element_action("Copy", "copy", TRUE, "btn-outline-secondary", id, type),
+      element_action("Delete", "xmark", access == "owned", "btn-outline-danger", id, type),
+      if (type == "data_source") {
+        downloadLink(
+          paste0("export_data_source_", id),
+          label = icon("download"),
+          class = "btn btn-sm btn-outline-secondary",
+          title = "Export",
+          `aria-label` = "Export"
+        )
+      }
     )
   )
+}
+
+element_sections <- function(elements, access, type) {
+  section_names <- c(
+    owned = "Owned by me",
+    shared_write = "Shared with write access",
+    public_write = "Public with write access",
+    shared_read = "Shared with read access",
+    public_read = "Public with read access"
+  )
+  element_label <- if (type == "codelist") "codelists" else "data sources"
+
+  imap(section_names, \(title, access_type) {
+    ids <- access[[access_type]]
+    rows <- filter(elements, .data$element_id %in% .env$ids)
+
+    tags$details(
+      class = "studio-source-group",
+      open = if (access_type == "owned") "open" else NULL,
+      tags$summary(
+        tags$span(class = "studio-section-title", title),
+        tags$span(class = "studio-section-count", paste0("(", nrow(rows), ")"))
+      ),
+      if (nrow(rows) == 0) {
+        tags$p(class = "studio-empty-state", paste0("No ", element_label, " in this section."))
+      } else {
+        tags$ul(
+          class = "studio-source-list",
+          pmap(
+            list(rows$name, rows$element_id, rows$visibility),
+            \(name, id, visibility) element_row(name, id, access_type, visibility, type)
+          )
+        )
+      }
+    )
+  })
 }

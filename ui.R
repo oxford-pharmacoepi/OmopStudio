@@ -103,8 +103,12 @@ page_navbar(
     value = "codelists",
     tags$main(
       class = "studio-section",
-      tags$h1("Codelists"),
-      tags$p("Codelist management will be developed here.")
+      tags$div(
+        class = "studio-source-heading",
+        tags$h1("Codelists"),
+        actionButton("import_codelist", "Import codelist", icon = icon("upload"), class = "btn-primary")
+      ),
+      uiOutput("codelist_sections")
     )
   ),
   # cohorts ----

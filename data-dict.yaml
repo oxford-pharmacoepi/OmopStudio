@@ -5,7 +5,8 @@ label: OmopStudio application data
 description: >
   Initial application metadata model for users, elements, and per-element
   permissions. For local development, data source descriptions are saved as
-  JSON files named by element_id under storage/data_source/.
+  JSON files named by element_id under storage/data_source/. Codelists are
+  saved as codelist_with_details JSON under storage/codelist/.
 details: >
   This is a first draft, not yet a production authorization or file-storage
   design. User IDs are expected to come from the trusted HDS Platform

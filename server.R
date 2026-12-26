@@ -1,21 +1,15 @@
 
 server <- function(input, output, session) {
-  data_sources_updated <- reactiveVal(0)
+  elements_updated <- reactiveVal(0)
   current_data_source <- reactiveVal(NULL)
+  current_codelist <- reactiveVal(NULL)
   pending_delete <- reactiveVal(NULL)
   import_dialog_open <- reactiveVal(FALSE)
 
   output$data_source_sections <- renderUI({
-    data_sources_updated()
+    elements_updated()
     access <- visible_element(user, "data_source")
-    visible_ids <- unlist(access, use.names = FALSE)
-    data_sources <- db$elements |>
-      filter(
-        .data$element_type == "data_source",
-        .data$element_id %in% .env$visible_ids
-      ) |>
-      select("element_id", "name", "visibility") |>
-      collect()
+    data_sources <- visible_element_rows("data_source", access)
 
     pwalk(select(data_sources, "element_id", "name"), \(element_id, name) {
       filename <- paste0(gsub("[/\\\\[:cntrl:]]", "_", name), ".json")
@@ -35,40 +29,107 @@ server <- function(input, output, session) {
       )
     })
 
-    section_names <- c(
-      owned = "Owned by me",
-      shared_write = "Shared with write access",
-      public_write = "Public with write access",
-      shared_read = "Shared with read access",
-      public_read = "Public with read access"
+    element_sections(data_sources, access, "data_source")
+  })
+
+  output$codelist_sections <- renderUI({
+    elements_updated()
+    access <- visible_element(user, "codelist")
+    element_sections(visible_element_rows("codelist", access), access, "codelist")
+  })
+
+  review_codelist <- function(x, name, title) {
+    current_codelist(list(x = x))
+    showModal(modalDialog(
+      title = title,
+      fade = FALSE,
+      textInput("codelist_name", "Name", value = name),
+      tags$p(paste(length(x), "codelist(s) ·", sum(map_int(x, nrow)), "concepts")),
+      footer = tagList(
+        actionButton("cancel_codelist", "Cancel", class = "btn-secondary"),
+        actionButton("save_codelist", "Save", class = "btn-primary")
+      )
+    ))
+  }
+
+  observeEvent(input$import_codelist, {
+    current_codelist(list(uploading = TRUE))
+    showModal(modalDialog(
+      title = "Import codelist",
+      fade = FALSE,
+      fileInput("codelist_import_file", "Codelist file", accept = c(".csv", ".json")),
+      footer = actionButton("cancel_codelist", "Cancel", class = "btn-secondary")
+    ))
+  })
+
+  observeEvent(input$codelist_import_file, {
+    req(isTRUE(current_codelist()$uploading))
+    file <- input$codelist_import_file
+    req(isTRUE(session$`@fileUploadContext`()$owns(file$datapath)))
+
+    x <- tryCatch(
+      normalise_codelist(read_codelist_upload(file$datapath, file$name)),
+      error = function(error) {
+        showNotification("Could not import the file. Check its format and concept IDs.", type = "error")
+        NULL
+      }
     )
+    if (is.null(x)) return()
+    if (sum(map_int(x, nrow)) == 0L) {
+      showNotification("The file contains no concepts after conversion.", type = "error")
+      return()
+    }
 
-    section_names |>
-      imap(\(title, access_type) {
-        source_ids <- access[[access_type]]
-        sources <- data_sources |>
-          filter(.data$element_id %in% source_ids)
+    review_codelist(x, tools::file_path_sans_ext(basename(file$name)), "Import codelist")
+  })
 
-        tags$details(
-          class = "studio-source-group",
-          open = if (access_type == "owned") "open" else NULL,
-          tags$summary(
-            tags$span(class = "studio-section-title", title),
-            tags$span(class = "studio-section-count", paste0("(", nrow(sources), ")"))
-          ),
-          if (nrow(sources) == 0) {
-            tags$p(class = "studio-empty-state", "No data sources in this section.")
-          } else {
-            tags$ul(
-              class = "studio-source-list",
-              pmap(
-                list(sources$name, sources$element_id, sources$visibility),
-                \(name, id, visibility) data_source_row(name, id, access_type, visibility)
-              )
-            )
-          }
-        )
-      })
+  observeEvent(input$copy_codelist_id, {
+    id <- input$copy_codelist_id
+    req(is_string(id))
+    access <- visible_element(user, "codelist")
+    source <- filter(visible_element_rows("codelist", access), .data$element_id == .env$id)
+    if (nrow(source) == 0L) {
+      showNotification("You do not have permission to copy this codelist.", type = "error")
+      return()
+    }
+
+    x <- tryCatch(
+      newCodelistWithDetails(read_json(here("storage", "codelist", paste0(id, ".json")), simplifyVector = TRUE)),
+      error = function(error) {
+        showNotification("Could not open the saved codelist.", type = "error")
+        NULL
+      }
+    )
+    if (is.null(x)) return()
+    review_codelist(x, source$name[[1L]], "Copy codelist")
+  })
+
+  observeEvent(input$cancel_codelist, {
+    current_codelist(NULL)
+    removeModal()
+  })
+
+  observeEvent(input$save_codelist, {
+    x <- req(current_codelist()$x)
+    name <- trimws(input$codelist_name %||% "")
+    if (!is_string(name) || !nzchar(name)) {
+      showNotification("Enter a codelist name.", type = "error")
+      return()
+    }
+
+    saved <- tryCatch({
+      save_element(x = x, type = "codelist", id = NULL, user = user, name = name, visibility = "private")
+      TRUE
+    }, error = function(error) {
+      showNotification("Could not save the codelist. Check the database and storage, then try again.", type = "error")
+      FALSE
+    })
+    if (!saved) return()
+
+    current_codelist(NULL)
+    removeModal()
+    elements_updated(elements_updated() + 1)
+    showNotification("Codelist saved.", type = "message")
   })
 
   open_new_data_source <- function(source = list(), title = "New data source") {
@@ -170,55 +231,63 @@ server <- function(input, output, session) {
     open_saved_data_source(input$copy_data_source_id, copy = TRUE)
   })
 
-  observeEvent(input$delete_data_source_id, {
-    source_id <- input$delete_data_source_id
-    req(is_string(source_id))
+  confirm_delete <- function(id, type, label) {
+    req(is_string(id))
     source <- db$elements |>
       filter(
-        .data$element_type == "data_source",
-        .data$element_id == .env$source_id,
+        .data$element_type == .env$type,
+        .data$element_id == .env$id,
         .data$owner_id == .env$user
       ) |>
       select("name") |>
       collect()
 
     if (nrow(source) == 0L) {
-      showNotification("You can only delete a data source you own.", type = "error")
+      showNotification(paste0("You can only delete a ", label, " you own."), type = "error")
       return()
     }
 
-    pending_delete(source_id)
+    pending_delete(list(id = id, type = type, label = label))
     showModal(modalDialog(
-      title = "Delete data source?",
+      title = paste0("Delete ", label, "?"),
+      fade = FALSE,
       tags$p("Delete ", tags$strong(source$name[[1L]]), "?"),
-      tags$p("This action is permanent. The data source cannot be recovered after deletion."),
+      tags$p(paste0("This action is permanent. The ", label, " cannot be recovered after deletion.")),
       footer = tagList(
-        actionButton("cancel_delete_data_source", "Cancel", class = "btn-secondary"),
-        actionButton("confirm_delete_data_source", "Delete permanently", class = "btn-danger")
+        actionButton("cancel_delete_element", "Cancel", class = "btn-secondary"),
+        actionButton("confirm_delete_element", "Delete permanently", class = "btn-danger")
       )
     ))
+  }
+
+  observeEvent(input$delete_data_source_id, {
+    confirm_delete(input$delete_data_source_id, "data_source", "data source")
   })
 
-  observeEvent(input$cancel_delete_data_source, {
+  observeEvent(input$delete_codelist_id, {
+    confirm_delete(input$delete_codelist_id, "codelist", "codelist")
+  })
+
+  observeEvent(input$cancel_delete_element, {
     pending_delete(NULL)
     removeModal()
   })
 
-  observeEvent(input$confirm_delete_data_source, {
-    source_id <- req(pending_delete())
+  observeEvent(input$confirm_delete_element, {
+    element <- req(pending_delete())
     pending_delete(NULL)
     removeModal()
 
     deleted <- tryCatch({
-      delete_element(type = "data_source", id = source_id, user = user)
+      delete_element(type = element$type, id = element$id, user = user)
       TRUE
     }, error = function(error) {
       showNotification("Could not complete deletion. Check database access and file storage.", type = "error")
       FALSE
     })
 
-    data_sources_updated(data_sources_updated() + 1)
-    if (deleted) showNotification("Data source permanently deleted.", type = "message")
+    elements_updated(elements_updated() + 1)
+    if (deleted) showNotification(paste(tools::toTitleCase(element$label), "permanently deleted."), type = "message")
   })
 
   output$data_source_form_title <- renderText({
@@ -309,7 +378,7 @@ server <- function(input, output, session) {
     if (!saved) return()
 
     current_data_source(NULL)
-    data_sources_updated(data_sources_updated() + 1)
+    elements_updated(elements_updated() + 1)
     nav_select("studio_nav", selected = "dataSources")
     showNotification("Data source saved.", type = "message")
   }) |>

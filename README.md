@@ -8,8 +8,8 @@ OmopSap R package. The HDS platform is intended to deploy OmopStudio at
 ## Current starting point
 
 The Shiny app uses `bslib::page_navbar()` with a home page, navigation for the
-four work areas, and an icon on each home card. The current sections
-for codelists, cohorts and studies are interface placeholders. The Data sources
+four work areas, and an icon on each home card. Cohorts and studies are
+interface placeholders. The Data sources
 panel lists display names in the form `Database name (acronym)` in owned,
 shared and public groups. **New data source** opens a page with the 17 fields in
 `data_source_schema`, grouped into Administrative details, Data collection
@@ -30,6 +30,12 @@ permission grants, and its saved JSON. The ID counter keeps its current value.
 Saving it creates a new source, with visibility defaulting to Private.
 Direct sharing is deferred until multi-user access is configured.
 
+The Codelists tab imports CSV and JSON files for plain codelists, concept set
+expressions and codelists with details. Imports resolve expression rules and
+use the configured Delphi vocabulary to add concept details. **Save** stores
+the result as private `codelist_with_details` JSON in `storage/codelist/`.
+Saved codelists can be copied under a new ID or permanently deleted.
+
 The header reads the signed-in display name from the HDS landing page's
 same-origin `/api/profile` endpoint and links to the shared sign-out route.
 Authentication is expected to be enforced by the HDS reverse proxy. The app
@@ -43,8 +49,10 @@ Open `OmopStudio.Rproj` in RStudio and run:
 shiny::runApp()
 ```
 
-The app loads `OmopSap` as its domain package and connects to the local
-`omop_studio` PostgreSQL database. The prototype uses the development user
+The app uses `OmopSap` for data sources and `omopgenerics` and
+`CodelistGenerator` for codelists. Codelist conversion reads the configured
+CDM vocabulary and uses scratch tables in the local `omop_studio` PostgreSQL
+schema. The prototype uses the development user
 configured in `global.R` for synthetic data. A fresh local database needs
 that ID in `omop_studio.users` with role `user` before saving. Before
 connecting real data, define how the authenticated identity maps to a stable

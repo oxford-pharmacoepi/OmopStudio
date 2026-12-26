@@ -11,6 +11,8 @@ library(jsonlite)
 library(cli)
 library(OmopSap)
 library(CDMConnector)
+library(omopgenerics)
+library(CodelistGenerator)
 
 source(here("scripts", "functions.R"))
 
