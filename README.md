@@ -45,6 +45,14 @@ New cohorts, copies and imports default to Private. Readable cohorts can be
 copied or exported as JSON. Users with write access can edit the definition.
 Owners can change visibility and confirm permanent deletion.
 
+In the local pilot, elements have an owner and access is checked by the
+application. Private elements are visible to their owner and any explicitly
+granted users. Public read and Public write make an element readable or
+writable, respectively, by other authenticated users; they do not mean public
+internet access. Direct grant management is not yet available in the UI.
+Production identity mapping, database-level enforcement and isolation remain
+to be confirmed before connecting research data.
+
 Cohort JSON lives in `storage/cohort/` and uses the OmopSap cohort component
 format. Codelist and target cohort selections use OmopSap names from readable
 elements. Saved or imported names that are missing or ambiguous in the current

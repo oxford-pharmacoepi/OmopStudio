@@ -37,11 +37,11 @@ tables:
       - name: user_name
         type: string
         constraints: [required]
-        description: Display name supplied by HDS or maintained in the app profile.
+        description: Username supplied by HDS and refreshed at hosted sign-in.
         examples: [Alex Researcher, Sam Analyst]
       - name: user_picture
         type: string
-        description: Optional approved image URL or managed storage key for the profile picture.
+        description: Reserved optional profile-picture field; the hosted header currently reads its picture from the HDS profile endpoint.
         examples: [profiles/hds-user-001.png, profiles/hds-user-002.png]
       - name: user_role
         type: enum
