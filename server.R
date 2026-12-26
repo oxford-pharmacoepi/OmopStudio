@@ -1,34 +1,61 @@
 
 server <- function(input, output, session) {
+  if (hosted) {
+    # Shiny also uses these proxy credentials to bind uploads and downloads to the session user.
+    user <- session$user
+    if (!is_string(user) || !grepl("^[A-Za-z0-9._:-]{1,255}$", user)) {
+      session$close()
+      return(invisible(NULL))
+    }
+    username <- session$request$HTTP_X_OMOPSTUDIO_USERNAME %||% "HDS account"
+    email <- session$request$HTTP_X_OMOPSTUDIO_EMAIL
+    register_hds_user(user, username)
+    output$studio_profile <- renderUI({
+      tags$span(
+        class = "studio-profile",
+        tags$span(class = "studio-avatar", `aria-hidden` = "true", toupper(substr(username, 1L, 1L))),
+        tags$span(class = "studio-profile-copy", tags$strong(username), tags$span(email))
+      )
+    })
+  } else {
+    user <- development_user
+  }
+
   elements_updated <- reactiveVal(0)
   current_data_source <- reactiveVal(NULL)
   current_codelist <- reactiveVal(NULL)
+  current_cohort <- reactiveVal(NULL)
+  cohort_inclusions <- reactiveVal(list())
+  current_inclusion <- reactiveVal(NULL)
   pending_delete <- reactiveVal(NULL)
   import_dialog_open <- reactiveVal(FALSE)
+  cohort_import_open <- reactiveVal(FALSE)
+
+  register_element_downloads <- function(elements, type, label) {
+    pwalk(select(elements, "element_id", "name"), \(element_id, name) {
+      filename <- paste0(gsub("[/\\\\[:cntrl:]]", "_", name), ".json")
+      output[[paste0("export_", type, "_", element_id)]] <- downloadHandler(
+        filename = filename,
+        contentType = "application/json",
+        content = function(file) {
+          access <- visible_element(user, type)
+          if (!element_id %in% unlist(access, use.names = FALSE)) {
+            cli_abort("You do not have permission to export this {label}.")
+          }
+          path <- element_path(type, element_id)
+          if (!suppressWarnings(file.copy(path, file))) {
+            cli_abort("Could not export the saved {label}.")
+          }
+        }
+      )
+    })
+  }
 
   output$data_source_sections <- renderUI({
     elements_updated()
     access <- visible_element(user, "data_source")
     data_sources <- visible_element_rows("data_source", access)
-
-    pwalk(select(data_sources, "element_id", "name"), \(element_id, name) {
-      filename <- paste0(gsub("[/\\\\[:cntrl:]]", "_", name), ".json")
-      output[[paste0("export_data_source_", element_id)]] <- downloadHandler(
-        filename = filename,
-        contentType = "application/json",
-        content = function(file) {
-          access <- visible_element(user, "data_source")
-          if (!element_id %in% unlist(access, use.names = FALSE)) {
-            cli_abort("You do not have permission to export this data source.")
-          }
-          path <- here("storage", "data_source", paste0(element_id, ".json"))
-          if (!suppressWarnings(file.copy(path, file))) {
-            cli_abort("Could not export the saved data source.")
-          }
-        }
-      )
-    })
-
+    register_element_downloads(data_sources, "data_source", "data source")
     element_sections(data_sources, access, "data_source")
   })
 
@@ -37,6 +64,331 @@ server <- function(input, output, session) {
     access <- visible_element(user, "codelist")
     element_sections(visible_element_rows("codelist", access), access, "codelist")
   })
+
+  # Cohorts ----
+  cohort_types <- cohort_type_choices("cohort")
+  inclusion_types <- cohort_type_choices("cohort_inclusion")
+
+  cohort_rows <- reactive({
+    elements_updated()
+    access <- visible_element(user, "cohort")
+    list(access = access, rows = visible_element_rows("cohort", access))
+  })
+
+  output$cohort_sections <- renderUI({
+    cohorts <- cohort_rows()
+    register_element_downloads(cohorts$rows, "cohort", "cohort")
+    element_sections(cohorts$rows, cohorts$access, "cohort")
+  })
+
+  cohort_choices <- reactive({
+    form <- req(current_cohort())
+    cohort_rows()$rows |>
+      add_count(.data$name) |>
+      filter(.data$n == 1L, !.data$element_id %in% .env$form$id) |>
+      arrange(.data$name) |>
+      pull("name")
+  })
+
+  codelist_choices <- reactive({
+    elements_updated()
+    access <- visible_element(user, "codelist")
+    visible_element_rows("codelist", access) |>
+      add_count(.data$name) |>
+      filter(.data$n == 1L) |>
+      arrange(.data$name) |>
+      pull("name")
+  })
+
+  open_cohort <- function(title, name = "", cohort = list(), id = NULL,
+                          visibility = "private", can_change_visibility = TRUE) {
+    cohort_inclusions(unclass(cohort$inclusions %||% list()))
+    current_cohort(list(
+      title = title, name = name, base = cohort$base_cohort, id = id,
+      visibility = visibility, can_change_visibility = can_change_visibility
+    ))
+    nav_select("studio_nav", selected = "cohortForm")
+  }
+
+  observeEvent(input$new_cohort, {
+    open_cohort("New cohort")
+  })
+
+  observeEvent(input$import_cohort, {
+    cohort_import_open(TRUE)
+    showModal(modalDialog(
+      title = "Import cohort",
+      fileInput("cohort_import_file", "Cohort JSON", accept = c(".json", "application/json")),
+      footer = actionButton("cancel_cohort_import", "Cancel", class = "btn-secondary")
+    ))
+  })
+
+  observeEvent(input$cancel_cohort_import, {
+    cohort_import_open(FALSE)
+    removeModal()
+  })
+
+  observeEvent(input$cohort_import_file, {
+    req(cohort_import_open())
+    path <- input$cohort_import_file$datapath
+    req(is_string(path), isTRUE(session$`@fileUploadContext`()$owns(path)))
+
+    cohort <- tryCatch(read_cohort(path), error = function(error) {
+      showNotification("Could not import the file. Choose a JSON export containing one cohort.", type = "error")
+      NULL
+    })
+    if (is.null(cohort)) return()
+
+    cohort_import_open(FALSE)
+    removeModal()
+    open_cohort("Import cohort", names(cohort)[[1L]], cohort[[1L]])
+  })
+
+  open_saved_cohort <- function(id, copy = FALSE) {
+    req(is_string(id))
+    access <- visible_element(user, "cohort")
+    allowed_ids <- if (copy) {
+      unlist(access, use.names = FALSE)
+    } else {
+      c(access$owned, access$shared_write, access$public_write)
+    }
+    if (!id %in% allowed_ids) {
+      showNotification("You do not have permission for this action.", type = "error")
+      return()
+    }
+
+    cohort <- tryCatch(read_cohort(element_path("cohort", id)), error = function(error) {
+      showNotification("Could not open the saved cohort.", type = "error")
+      NULL
+    })
+    if (is.null(cohort)) return()
+
+    name <- names(cohort)[[1L]]
+    if (copy) {
+      open_cohort("Copy cohort", paste(name, "(copy)"), cohort[[1L]])
+    } else {
+      visibility <- visible_element_rows("cohort", list(id)) |> pull("visibility")
+      req(is_string(visibility))
+      open_cohort("Edit cohort", name, cohort[[1L]], id, visibility, id %in% access$owned)
+    }
+  }
+
+  observeEvent(input$edit_cohort_id, {
+    open_saved_cohort(input$edit_cohort_id)
+  })
+
+  observeEvent(input$copy_cohort_id, {
+    open_saved_cohort(input$copy_cohort_id, copy = TRUE)
+  })
+
+  output$cohort_form_title <- renderText({
+    req(current_cohort())$title
+  })
+
+  output$cohort_details <- renderUI({
+    form <- req(current_cohort())
+    tagList(
+      textInput("cohort_name", "Cohort name *", value = form$name, width = "100%"),
+      if (form$can_change_visibility) {
+        selectInput(
+          "cohort_visibility", "Visibility", choices = set_names(names(visibility_options), visibility_options),
+          selected = form$visibility, selectize = FALSE, width = "100%"
+        )
+      } else {
+        tags$div(
+          tags$div(class = "form-label", "Visibility"),
+          visibility_options[[form$visibility]]
+        )
+      },
+      selectInput(
+        "cohort_type", "Base cohort type", choices = cohort_types,
+        selected = form$base$cohort_type %||% "denominator", selectize = FALSE, width = "100%"
+      )
+    )
+  })
+
+  output$cohort_base_fields <- renderUI({
+    form <- req(current_cohort())
+    type <- input$cohort_type
+    req(is_string(type), type %in% cohort_types)
+    values <- if (identical(form$base$cohort_type, type)) form$base else list()
+    cohort_field_controls(
+      cohort_fields("cohort", type), values, paste0("cohort_base_", type, "_"),
+      cohort_choices(), codelist_choices()
+    )
+  })
+
+  inclusion_button <- function(action, index, label, glyph, available = TRUE) {
+    tags$button(
+      type = "button", class = "btn btn-sm btn-outline-secondary",
+      title = label, `aria-label` = paste(label, "criterion", index),
+      disabled = if (!available) NA,
+      `data-action` = action, `data-index` = index,
+      onclick = paste0(
+        "Shiny.setInputValue('cohort_inclusion_action', ",
+        "{action: this.dataset.action, index: Number(this.dataset.index)}, {priority: 'event'});"
+      ),
+      icon(glyph)
+    )
+  }
+
+  output$cohort_inclusions <- renderUI({
+    req(current_cohort())
+    items <- cohort_inclusions()
+    if (length(items) == 0L) return(tags$div("No inclusion criteria yet."))
+
+    tags$ol(class = "studio-source-list", imap(items, \(item, index) {
+      tags$li(
+        class = "studio-source-row",
+        tags$span(class = "studio-source-name", paste0(index, ". ", cohort_inclusion_summary(item))),
+        tags$div(
+          class = "studio-source-actions",
+          inclusion_button("edit", index, "Edit", "pen-to-square"),
+          inclusion_button("copy", index, "Copy", "copy"),
+          inclusion_button("up", index, "Move up", "arrow-up", index > 1L),
+          inclusion_button("down", index, "Move down", "arrow-down", index < length(items)),
+          inclusion_button("remove", index, "Remove", "xmark")
+        )
+      )
+    }))
+  })
+
+  open_inclusion <- function(index = NULL, item = list()) {
+    current_inclusion(list(index = index, item = item))
+    showModal(modalDialog(
+      title = if (is.null(index)) "Add inclusion criterion" else "Edit inclusion criterion",
+      fade = FALSE,
+      selectInput("cohort_inclusion_type", "Criterion type", choices = inclusion_types,
+                  selected = item$inclusion_type, selectize = FALSE, width = "100%"),
+      uiOutput("cohort_inclusion_fields"),
+      footer = tagList(
+        actionButton("cancel_cohort_inclusion", "Cancel", class = "btn-secondary"),
+        actionButton("save_cohort_inclusion", "Save criterion", class = "btn-primary")
+      )
+    ))
+  }
+
+  observeEvent(input$add_cohort_inclusion, {
+    req(input$studio_nav == "cohortForm", current_cohort(), is.null(current_inclusion()))
+    open_inclusion()
+  })
+
+  observeEvent(input$cohort_inclusion_action, {
+    req(input$studio_nav == "cohortForm", current_cohort(), is.null(current_inclusion()))
+    items <- cohort_inclusions()
+    choice <- input$cohort_inclusion_action
+    req(is.list(choice))
+    action <- choice$action
+    index <- choice$index
+    req(is_string(action), is.numeric(index), length(index) == 1L, index %in% seq_along(items))
+
+    if (action == "edit") {
+      open_inclusion(index, items[[index]])
+    } else if (action == "copy") {
+      cohort_inclusions(append(items, items[index], after = index))
+    } else if (action == "remove") {
+      cohort_inclusions(items[-index])
+    } else if (action %in% c("up", "down")) {
+      position <- index + if (action == "up") -1L else 1L
+      req(position %in% seq_along(items))
+      items[c(index, position)] <- items[c(position, index)]
+      cohort_inclusions(items)
+    }
+  })
+
+  output$cohort_inclusion_fields <- renderUI({
+    editor <- req(current_inclusion())
+    type <- input$cohort_inclusion_type
+    req(is_string(type), type %in% inclusion_types)
+    values <- if (identical(editor$item$inclusion_type, type)) editor$item else list()
+    cohort_field_controls(cohort_fields("cohort_inclusion", type), values, paste0("cohort_inclusion_", type, "_"))
+  })
+
+  observeEvent(input$cancel_cohort_inclusion, {
+    current_inclusion(NULL)
+    removeModal()
+  })
+
+  observeEvent(input$save_cohort_inclusion, {
+    req(input$studio_nav == "cohortForm", current_cohort())
+    editor <- req(current_inclusion())
+    type <- input$cohort_inclusion_type
+    req(is_string(type), type %in% inclusion_types)
+
+    item <- tryCatch({
+      fields <- cohort_fields("cohort_inclusion", type)
+      values <- cohort_field_values(fields, input, paste0("cohort_inclusion_", type, "_"))
+      OmopSap::newSapCohortInclusion(c(list(inclusion_type = type), values))[[1L]]
+    }, error = function(error) {
+      showNotification(conditionMessage(error), type = "error")
+      NULL
+    })
+    if (is.null(item)) return()
+
+    items <- cohort_inclusions()
+    items[[editor$index %||% (length(items) + 1L)]] <- item
+    cohort_inclusions(items)
+    current_inclusion(NULL)
+    removeModal()
+  })
+
+  observeEvent(input$back_to_cohorts, {
+    current_cohort(NULL)
+    nav_select("studio_nav", selected = "cohorts")
+  })
+
+  observe({
+    req(input$studio_nav == "cohortForm", is.null(current_inclusion()))
+    form <- req(current_cohort())
+    name <- input$cohort_name
+    if (!is_string(name) || !nzchar(trimws(name))) {
+      showNotification("Enter a cohort name.", type = "error")
+      return()
+    }
+    name <- trimws(name)
+    type <- input$cohort_type
+    req(is_string(type), type %in% cohort_types)
+    visibility <- if (form$can_change_visibility) {
+      choice <- input$cohort_visibility
+      req(is_string(choice), choice %in% names(visibility_options))
+      choice
+    }
+
+    cohort <- tryCatch({
+      fields <- cohort_fields("cohort", type)
+      values <- cohort_field_values(fields, input, paste0("cohort_base_", type, "_"))
+      if (identical(values$target_cohort, name)) cli_abort("Choose a different cohort as the target.")
+      if (!is.null(values$target_cohort) && !values$target_cohort %in% c(cohort_choices(), form$base$target_cohort)) {
+        cli_abort("Choose an available target cohort.")
+      }
+      if (!is.null(values$concept_set) && !values$concept_set %in% c(codelist_choices(), form$base$concept_set)) {
+        cli_abort("Choose an available codelist.")
+      }
+      item <- list(base_cohort = c(list(cohort_type = type), values), inclusions = cohort_inclusions())
+      OmopSap::newSapCohort(set_names(list(item), name))
+    }, error = function(error) {
+      showNotification(conditionMessage(error), type = "error")
+      NULL
+    })
+    if (is.null(cohort)) return()
+
+    saved <- tryCatch({
+      save_element(cohort, "cohort", form$id, user, name, visibility)
+      TRUE
+    }, error = function(error) {
+      showNotification("Could not save the cohort. Check the database and storage, then try again.", type = "error")
+      FALSE
+    })
+    if (!saved) return()
+
+    current_cohort(NULL)
+    elements_updated(elements_updated() + 1)
+    nav_select("studio_nav", selected = "cohorts")
+    showNotification("Cohort saved.", type = "message")
+  }) |>
+    bindEvent(input$save_cohort, input$save_cohort_top, ignoreInit = TRUE)
+
+  # Codelists ----
 
   review_codelists <- function(x, title, rename = FALSE) {
     current_codelist(list(x = x, title = title, rename = rename))
@@ -92,7 +444,7 @@ server <- function(input, output, session) {
     }
 
     x <- tryCatch(
-      newCodelistWithDetails(read_json(here("storage", "codelist", paste0(id, ".json")), simplifyVector = TRUE)),
+      newCodelistWithDetails(read_json(element_path("codelist", id), simplifyVector = TRUE)),
       error = function(error) {
         showNotification("Could not open the saved codelist.", type = "error")
         NULL
@@ -208,7 +560,7 @@ server <- function(input, output, session) {
     }
 
     source <- tryCatch(
-      read_json(here("storage", "data_source", paste0(source_id, ".json")), simplifyVector = TRUE)[[1L]],
+      read_json(element_path("data_source", source_id), simplifyVector = TRUE)[[1L]],
       error = function(error) {
         showNotification("Could not open the saved data source.", type = "error")
         NULL
@@ -280,6 +632,10 @@ server <- function(input, output, session) {
     confirm_delete(input$delete_codelist_id, "codelist", "codelist")
   })
 
+  observeEvent(input$delete_cohort_id, {
+    confirm_delete(input$delete_cohort_id, "cohort", "cohort")
+  })
+
   observeEvent(input$cancel_delete_element, {
     pending_delete(NULL)
     removeModal()
@@ -332,6 +688,13 @@ server <- function(input, output, session) {
 
   observeEvent(input$studio_nav, {
     if (input$studio_nav != "dataSourceForm") current_data_source(NULL)
+    if (input$studio_nav != "cohortForm") {
+      current_cohort(NULL)
+      if (!is.null(current_inclusion())) {
+        current_inclusion(NULL)
+        removeModal()
+      }
+    }
   }, priority = 10)
 
   observeEvent(input$back_to_data_sources, {

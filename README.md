@@ -2,14 +2,13 @@
 
 OmopStudio is the Shiny application for managing researcher-owned data
 sources, codelists, cohorts and studies. It is a separate application from the
-OmopSap R package. The HDS platform is intended to deploy OmopStudio at
-`/omopstudio/` after its per-user authorisation and persistence model is ready.
+OmopSap R package. The HDS platform serves the local pilot at `/omopstudio/`.
 
 ## Current starting point
 
 The Shiny app uses `bslib::page_navbar()` with a home page, navigation for the
-four work areas, and an icon on each home card. Cohorts and studies are
-interface placeholders. The Data sources
+four work areas, and an icon on each home card. The Studies tab is a
+placeholder. The Data sources
 panel lists display names in the form `Database name (acronym)` in owned,
 shared and public groups. **New data source** opens a page with the 17 fields in
 `data_source_schema`, grouped into Administrative details, Data collection
@@ -17,8 +16,8 @@ and OMOP standardisation. The form marks the data source name and acronym as
 compulsory. **Visibility** defaults to Private for new sources and copies.
 Owners can select Public read or Public write, and the list shows a lock, eye
 or pen beside each name. **Save** creates the OmopSap data source, stores its
-JSON under `storage/data_source/`, and adds a row to `elements` under the
-development user. The pencil opens the same form with the saved values and
+JSON under the configured storage directory, and adds a row to `elements` under
+the session's user. The pencil opens the same form with the saved values and
 updates the existing source on save. **Copy** opens the form with the same
 saved values and creates a new source on save. A successful save
 returns to the updated listing. **Save** is available at the top and bottom
@@ -38,10 +37,43 @@ private element under its codelist name, with a separate ID and
 `codelist_with_details` JSON file in `storage/codelist/`. Saved codelists can
 be copied under a new ID or permanently deleted.
 
-The header reads the signed-in display name from the HDS landing page's
-same-origin `/api/profile` endpoint and links to the shared sign-out route.
-Authentication is expected to be enforced by the HDS reverse proxy. The app
-does not collect or handle passwords.
+The Cohorts tab creates named OmopSap definitions. **New cohort** opens a form
+for a denominator, target denominator, concept or death cohort. The fields
+follow the chosen type. **Add criterion** adds an age or sex requirement.
+Criteria can be edited, copied, moved up or down, and removed before saving.
+New cohorts, copies and imports default to Private. Readable cohorts can be
+copied or exported as JSON. Users with write access can edit the definition.
+Owners can change visibility and confirm permanent deletion.
+
+Cohort JSON lives in `storage/cohort/` and uses the OmopSap cohort component
+format. Codelist and target cohort selections use OmopSap names from readable
+elements. Saved or imported names that are missing or ambiguous in the current
+workspace are shown as unavailable. Select an available name in the cohort form
+to update a reference. Cohort execution against a CDM is a separate workflow.
+
+## HDS deployment
+
+From the `hds-platform` RStudio project, run the following on the Mac Studio.
+
+```r
+source("scripts/deploy-omopstudio.R")
+```
+
+The script takes a private snapshot of the saved OmopStudio working folder, including
+uncommitted app files. It excludes local `storage/`, Git metadata, RStudio
+state, environment files and common private key files. The user LaunchAgent
+runs the snapshot and the HDS gateway serves it at
+<http://127.0.0.1:1234/omopstudio/>. The existing PostgreSQL connection and
+installed R packages are used. Live element records and files are stored
+separately from the development workspace and persist across releases.
+See `OMOPSTUDIO_DEPLOYMENT.md` in the sibling `hds-platform` checkout for
+first deployment, verification and rollback.
+
+OmopStudio shares the HDS Keycloak session. The gateway redirects signed-out
+requests to sign-in, supplies the Keycloak subject for ownership, and forwards
+the username and email for the header. The current OAuth2 Proxy profile has no
+picture claim, so the header shows an initial. The sign-out link ends the HDS
+session. The local pilot is for synthetic data.
 
 ## Development
 
@@ -51,12 +83,10 @@ Open `OmopStudio.Rproj` in RStudio and run:
 shiny::runApp()
 ```
 
-The app uses `OmopSap` for data sources and `omopgenerics` and
+The app uses `OmopSap` for data sources and cohort definitions and `omopgenerics` and
 `CodelistGenerator` for codelists. Codelist conversion reads the configured
 CDM vocabulary and uses scratch tables in the local `omop_studio` PostgreSQL
-schema. The prototype uses the development user
-configured in `global.R` for synthetic data. A fresh local database needs
-that ID in `omop_studio.users` with role `user` before saving. Before
-connecting real data, define how the authenticated identity maps to a stable
-user ID, how each read and write is scoped to that owner, and how database
-permissions prevent cross-user access.
+schema during development and in `omop_studio_live` when hosted. Standalone
+development uses the development user configured in `global.R`. A fresh local
+development schema needs that ID in `omop_studio.users` with role `user`
+before saving. Hosted users get an ordinary local account on first sign-in.

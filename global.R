@@ -9,15 +9,16 @@ library(dplyr)
 library(rlang)
 library(jsonlite)
 library(cli)
-library(OmopSap)
 library(CDMConnector)
 library(omopgenerics)
 library(CodelistGenerator)
 
-source(here("scripts", "functions.R"))
+source("scripts/functions.R")
+source("scripts/cohort_form.R")
 
+hosted <- identical(Sys.getenv("OMOPSTUDIO_HOSTED"), "true")
+schema <- Sys.getenv("OMOPSTUDIO_SCHEMA", "omop_studio")
+storage_dir <- Sys.getenv("OMOPSTUDIO_STORAGE_DIR", here("storage"))
+development_user <- "orms0995"
 con <- connection()
-schema <- "omop_studio"
 db <- read_tables()
-
-user <- "orms0995"

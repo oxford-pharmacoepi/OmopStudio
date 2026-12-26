@@ -28,7 +28,7 @@ page_navbar(
   window_title = "OmopStudio | Health Data Sciences",
   header = tags$head(
     tags$link(rel = "stylesheet", type = "text/css", href = "studio.css"),
-    tags$script(HTML("\n      document.addEventListener('click', function (event) {\n        const card = event.target.closest('[data-nav-target]');\n        if (!card) return;\n        event.preventDefault();\n        const value = card.getAttribute('data-nav-target');\n        const tab = document.querySelector('#studio_nav [data-value=\\\"' + value + '\\\"]');\n        if (tab) tab.click();\n      });\n      window.addEventListener('load', function () {\n        fetch('/api/profile', { cache: 'no-store' })\n          .then(function (response) {\n            if (!response.ok) return null;\n            return {\n              username: response.headers.get('X-Auth-Request-Preferred-Username') ||\n                response.headers.get('X-Auth-Request-User'),\n              email: response.headers.get('X-Auth-Request-Email')\n            };\n          })\n          .then(function (profile) {\n            if (!profile) return;\n            const name = (profile.username || profile.email || '').trim();\n            if (name) document.getElementById('studio-user').textContent = name;\n          })\n          .catch(function () {});\n      });\n    "))
+    tags$script(HTML("\n      document.addEventListener('click', function (event) {\n        const card = event.target.closest('[data-nav-target]');\n        if (!card) return;\n        event.preventDefault();\n        const value = card.getAttribute('data-nav-target');\n        const tab = document.querySelector('#studio_nav [data-value=\\\"' + value + '\\\"]');\n        if (tab) tab.click();\n      });\n    "))
   ),
   # nav bar ----
   nav_panel(
@@ -118,8 +118,50 @@ page_navbar(
     value = "cohorts",
     tags$main(
       class = "studio-section",
-      tags$h1("Cohorts"),
-      tags$p("Cohort management will be developed here.")
+      tags$div(
+        class = "studio-source-heading",
+        tags$h1("Cohorts"),
+        tags$div(
+          class = "d-flex flex-wrap gap-2",
+          actionButton("import_cohort", "Import", icon = icon("upload"), class = "btn-outline-secondary"),
+          actionButton("new_cohort", "New cohort", icon = icon("plus"), class = "btn-primary")
+        )
+      ),
+      uiOutput("cohort_sections")
+    )
+  ),
+  nav_panel_hidden(
+    value = "cohortForm",
+    tags$main(
+      class = "studio-section",
+      tags$div(
+        class = "studio-source-heading",
+        tags$h1(textOutput("cohort_form_title", inline = TRUE)),
+        tags$div(
+          class = "d-flex flex-wrap gap-2",
+          actionButton("back_to_cohorts", "Back to cohorts", class = "btn-outline-secondary"),
+          actionButton("save_cohort_top", "Save", class = "btn-primary")
+        )
+      ),
+      tags$section(
+        class = "studio-source-form-section",
+        tags$h2("Base cohort"),
+        uiOutput("cohort_details", class = "studio-source-form-fields"),
+        uiOutput("cohort_base_fields", class = "studio-source-form-fields mt-3")
+      ),
+      tags$section(
+        class = "studio-source-form-section",
+        tags$div(
+          class = "d-flex flex-wrap align-items-center justify-content-between gap-2 mb-3",
+          tags$h2(class = "mb-0", "Inclusion criteria"),
+          actionButton("add_cohort_inclusion", "Add criterion", icon = icon("plus"), class = "btn-outline-secondary")
+        ),
+        uiOutput("cohort_inclusions")
+      ),
+      tags$div(
+        class = "d-flex justify-content-end",
+        actionButton("save_cohort", "Save", class = "btn-primary")
+      )
     )
   ),
   # studies ----
@@ -134,8 +176,9 @@ page_navbar(
   ),
   nav_spacer(),
   # sign in ----
-  nav_item(tags$span(id = "studio-user", class = "studio-user", "Signed-in account")),
-  # sign out ----
-  nav_item(tags$a(class = "studio-signout", href = "/oauth2/sign_out?rd=%2Fsigned-out.html", "Sign out")),
+  if (hosted) nav_item(uiOutput("studio_profile", inline = TRUE)),
+  if (hosted) {
+    nav_item(tags$a(class = "studio-signout", href = "/oauth2/sign_out?rd=%2Fsigned-out.html", "Sign out"))
+  },
   footer = tags$footer("Health Data Sciences · University of Oxford")
 )

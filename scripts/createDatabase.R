@@ -16,7 +16,7 @@ db_host <- "127.0.0.1"
 db_port <- 5432L
 db_user <- Sys.getenv("PGUSER")
 db_password <- Sys.getenv("PGPASSWORD")
-schema_name <- "omop_studio"
+schema_name <- Sys.getenv("OMOPSTUDIO_SCHEMA", "omop_studio")
 
 con <- dbConnect(
   Postgres(),

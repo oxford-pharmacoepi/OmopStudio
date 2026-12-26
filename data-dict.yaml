@@ -7,22 +7,27 @@ description: >
   permissions. For local development, data source descriptions are saved as
   JSON files named by element_id under storage/data_source/. Codelists are
   saved as codelist_with_details JSON under storage/codelist/, with a separate
-  file and element ID for each named codelist.
+  file and element ID for each named codelist. Each cohort is stored as one
+  named OmopSap cohort definition under storage/cohort/, using its element_id
+  as the filename. Cohort definitions refer to their codelist or target cohort
+  by OmopSap name. The form offers unambiguous names from accessible elements
+  and preserves names from saved or imported definitions when they are
+  unavailable in the current workspace.
 details: >
-  This is a first draft, not yet a production authorization or file-storage
-  design. User IDs are expected to come from the trusted HDS Platform
-  authentication context. The exact stable identity claim and file storage
-  location must be confirmed before deployment with real data.
+  The local HDS pilot uses the Keycloak subject from the trusted gateway.
+  Hosted files live under a private persistent storage root outside the app
+  snapshot. Production identity, database enforcement and storage approval
+  are pending.
 version: 0.1.0-draft
 
 tables:
   - name: users
     description: One row per HDS-authenticated person known to OmopStudio.
     details: >
-      user_id is an opaque, stable identifier provided by the trusted HDS
-      authentication layer. Do not use a browser-supplied username as an
-      authorization identity. Whether this is a Keycloak subject or an
-      HDS-level identifier remains to be confirmed.
+      user_id is the opaque subject from the local Keycloak realm. First
+      sign-in creates a row with the ordinary user role. The preferred
+      username is refreshed separately and the email is displayed in the
+      current session.
     columns:
       - name: user_id
         type: string
@@ -105,7 +110,8 @@ tables:
           private is visible only to its owner and explicitly permitted users;
           public_read allows all authenticated users to read; public_write
           allows all authenticated users to read and write. Only the owner can
-          change visibility. New and copied data sources default to private.
+          change visibility. New and copied data sources and cohorts default
+          to private.
 
   - name: permissions
     description: One row per explicit user's permission on an application element.

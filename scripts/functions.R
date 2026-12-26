@@ -91,6 +91,7 @@ connection <- function() {
     dbname = "omop_studio",
     host = "127.0.0.1",
     port = 5432L,
+    connect_timeout = 5L,
     user = Sys.getenv("PGUSER"),
     password = Sys.getenv("PGPASSWORD")
   )
@@ -105,6 +106,25 @@ read_tables <- function() {
   c("elements", "counter", "permissions", "users") |>
     set_names() |>
     map(read_table)
+}
+
+register_hds_user <- function(user, username) {
+    dbExecute(
+        con,
+        paste(
+            "INSERT INTO", db_name("users"), "AS account",
+            "(user_id, user_name, user_role, created_at, updated_at)",
+            "VALUES ($1, $2, 'user', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)",
+            "ON CONFLICT (user_id) DO UPDATE",
+            "SET user_name = EXCLUDED.user_name, updated_at = CURRENT_TIMESTAMP",
+            "WHERE account.user_name IS DISTINCT FROM EXCLUDED.user_name"
+        ),
+        params = list(user, username)
+    )
+}
+
+element_path <- function(type, id) {
+    file.path(storage_dir, type, paste0(id, ".json"))
 }
 
 import_codelist <- function(path, filename, vocabulary) {
@@ -144,6 +164,45 @@ read_codelist_upload <- function(path, filename) {
     bind()
 }
 
+cohort_json_vector <- function(x, infinity = FALSE) {
+  as.list(x) |>
+    map(\(value) {
+      if (infinity && is_string(value) && value %in% c("Inf", "-Inf")) {
+        as.numeric(value)
+      } else {
+        value %||% NA
+      }
+    }) |>
+    list_c()
+}
+
+cohort_json_fields <- function(x) {
+  imap(x, \(value, field) {
+    switch(
+      field,
+      age_group = map(value, cohort_json_vector, infinity = TRUE),
+      cohort_date_range = as.character(cohort_json_vector(value)),
+      sex = cohort_json_vector(value) %||% character(),
+      cohort_json_vector(value, infinity = field %in% c("time_at_risk", "age_range", "days_prior_observation"))
+    )
+  })
+}
+
+read_cohort <- function(path) {
+  x <- read_json(path)
+  if (!is.list(x) || length(x) != 1L || is.null(names(x))) {
+    cli_abort("Choose a JSON file containing one named OmopSap cohort.")
+  }
+
+  x |>
+    map(\(cohort) {
+      cohort$base_cohort <- cohort_json_fields(cohort$base_cohort)
+      cohort$inclusions <- map(cohort$inclusions, cohort_json_fields)
+      cohort
+    }) |>
+    OmopSap::newSapCohort()
+}
+
 prefix <- function(type) {
   switch (type,
     "data_source" = "ds",
@@ -169,7 +228,7 @@ update_counter <- function(type, num) {
   dbExecute(
     conn = con,
     statement = paste0(
-      "UPDATE ", schema, ".counter ",
+      "UPDATE ", db_name("counter"), " ",
       "SET next_value = $1 WHERE element_type = $2"
     ),
     params = list(num, type)
@@ -285,14 +344,14 @@ save_element <- function(x, type, id, user, name, visibility) {
   if (allocate_id) {
     id <- get_id(type = type)
   }
-  path <- here("storage", type, paste0(id, ".json"))
+  path <- element_path(type, id)
   directory <- dirname(path)
   dir.create(directory, recursive = TRUE, showWarnings = FALSE, mode = "0700")
   staged_path <- tempfile(tmpdir = directory)
   backup_path <- tempfile(tmpdir = directory, fileext = ".backup")
   on.exit(unlink(staged_path), add = TRUE)
 
-  write_json(x = x, path = staged_path)
+  write_json(x = x, path = staged_path, digits = if (type == "cohort") 17L else 4L)
   if (!Sys.chmod(staged_path, mode = "0600")) {
     cli_abort("Could not set private permissions on the element file.")
   }
@@ -330,7 +389,7 @@ save_element <- function(x, type, id, user, name, visibility) {
   invisible(id)
 }
 delete_element <- function(type, id, user) {
-  path <- here("storage", type, paste0(id, ".json"))
+  path <- element_path(type, id)
   staged_path <- tempfile(".delete-", tmpdir = dirname(path))
   restore_file <- FALSE
   on.exit({
@@ -420,14 +479,14 @@ element_row <- function(name, id, access, visibility, type) {
     ),
     tags$div(
       class = "studio-source-actions",
-      if (type == "data_source") {
+      if (type %in% c("data_source", "cohort")) {
         element_action("Edit", "pen-to-square", access %in% c("owned", "shared_write", "public_write"), "btn-outline-secondary", id, type)
       },
       element_action("Copy", "copy", TRUE, "btn-outline-secondary", id, type),
       element_action("Delete", "xmark", access == "owned", "btn-outline-danger", id, type),
-      if (type == "data_source") {
+      if (type %in% c("data_source", "cohort")) {
         downloadLink(
-          paste0("export_data_source_", id),
+          paste0("export_", type, "_", id),
           label = icon("download"),
           class = "btn btn-sm btn-outline-secondary",
           title = "Export",
@@ -446,7 +505,7 @@ element_sections <- function(elements, access, type) {
     shared_read = "Shared with read access",
     public_read = "Public with read access"
   )
-  element_label <- if (type == "codelist") "codelists" else "data sources"
+  element_label <- switch(type, codelist = "codelists", cohort = "cohorts", "data sources")
 
   imap(section_names, \(title, access_type) {
     ids <- access[[access_type]]
