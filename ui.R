@@ -24,6 +24,7 @@ page_navbar(
     tags$strong("OmopStudio")
   ),
   id = "studio_nav",
+  fillable = FALSE,
   window_title = "OmopStudio | Health Data Sciences",
   header = tags$head(
     tags$link(rel = "stylesheet", type = "text/css", href = "studio.css"),

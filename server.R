@@ -38,13 +38,16 @@ server <- function(input, output, session) {
     element_sections(visible_element_rows("codelist", access), access, "codelist")
   })
 
-  review_codelist <- function(x, name, title) {
-    current_codelist(list(x = x))
+  review_codelists <- function(x, title, rename = FALSE) {
+    current_codelist(list(x = x, title = title, rename = rename))
     showModal(modalDialog(
       title = title,
       fade = FALSE,
-      textInput("codelist_name", "Name", value = name),
-      tags$p(paste(length(x), "codelist(s) ·", sum(map_int(x, nrow)), "concepts")),
+      if (rename) {
+        textInput("codelist_name", "Name", value = names(x)[[1L]])
+      } else {
+        tags$ul(map(names(x), tags$li))
+      },
       footer = tagList(
         actionButton("cancel_codelist", "Cancel", class = "btn-secondary"),
         actionButton("save_codelist", "Save", class = "btn-primary")
@@ -55,9 +58,9 @@ server <- function(input, output, session) {
   observeEvent(input$import_codelist, {
     current_codelist(list(uploading = TRUE))
     showModal(modalDialog(
-      title = "Import codelist",
+      title = "Import codelists",
       fade = FALSE,
-      fileInput("codelist_import_file", "Codelist file", accept = c(".csv", ".json")),
+      fileInput("codelist_import_file", "Codelist files", accept = c(".csv", ".json"), multiple = TRUE),
       footer = actionButton("cancel_codelist", "Cancel", class = "btn-secondary")
     ))
   })
@@ -65,30 +68,25 @@ server <- function(input, output, session) {
   observeEvent(input$codelist_import_file, {
     req(isTRUE(current_codelist()$uploading))
     file <- input$codelist_import_file
-    req(isTRUE(session$`@fileUploadContext`()$owns(file$datapath)))
+    req(all(session$`@fileUploadContext`()$owns(file$datapath)))
 
     x <- tryCatch(
-      normalise_codelist(read_codelist_upload(file$datapath, file$name)),
+      read_codelist_upload(file$datapath, file$name),
       error = function(error) {
-        showNotification("Could not import the file. Check its format and concept IDs.", type = "error")
+        print(error)
+        showNotification("Could not import the selected files. Check their formats and concept IDs.", type = "error")
         NULL
       }
     )
     if (is.null(x)) return()
-    if (sum(map_int(x, nrow)) == 0L) {
-      showNotification("The file contains no concepts after conversion.", type = "error")
-      return()
-    }
-
-    review_codelist(x, tools::file_path_sans_ext(basename(file$name)), "Import codelist")
+    review_codelists(x, "Import codelists")
   })
 
   observeEvent(input$copy_codelist_id, {
     id <- input$copy_codelist_id
     req(is_string(id))
     access <- visible_element(user, "codelist")
-    source <- filter(visible_element_rows("codelist", access), .data$element_id == .env$id)
-    if (nrow(source) == 0L) {
+    if (!id %in% unlist(access, use.names = FALSE)) {
       showNotification("You do not have permission to copy this codelist.", type = "error")
       return()
     }
@@ -101,7 +99,7 @@ server <- function(input, output, session) {
       }
     )
     if (is.null(x)) return()
-    review_codelist(x, source$name[[1L]], "Copy codelist")
+    review_codelists(x, "Copy codelist", rename = length(x) == 1L)
   })
 
   observeEvent(input$cancel_codelist, {
@@ -110,26 +108,40 @@ server <- function(input, output, session) {
   })
 
   observeEvent(input$save_codelist, {
-    x <- req(current_codelist()$x)
-    name <- trimws(input$codelist_name %||% "")
-    if (!is_string(name) || !nzchar(name)) {
-      showNotification("Enter a codelist name.", type = "error")
+    draft <- current_codelist()
+    x <- req(draft$x)
+    if (draft$rename) {
+      name <- trimws(input$codelist_name %||% "")
+      if (!is_string(name) || !nzchar(name)) {
+        showNotification("Enter a codelist name.", type = "error")
+        return()
+      }
+      names(x) <- name
+    }
+
+    saved <- imap_lgl(x, \(codes, name) {
+      tryCatch({
+        save_element(
+          x = set_names(list(codes), name), type = "codelist", id = NULL,
+          user = user, name = name, visibility = "private"
+        )
+        TRUE
+      }, error = function(error) FALSE)
+    })
+    if (any(saved)) elements_updated(elements_updated() + 1)
+
+    if (!all(saved)) {
+      review_codelists(x[!saved], draft$title, draft$rename)
+      showNotification(
+        paste0("Saved ", sum(saved), " of ", length(x), " codelists. Retry to save the remaining codelists."),
+        type = "error"
+      )
       return()
     }
 
-    saved <- tryCatch({
-      save_element(x = x, type = "codelist", id = NULL, user = user, name = name, visibility = "private")
-      TRUE
-    }, error = function(error) {
-      showNotification("Could not save the codelist. Check the database and storage, then try again.", type = "error")
-      FALSE
-    })
-    if (!saved) return()
-
     current_codelist(NULL)
     removeModal()
-    elements_updated(elements_updated() + 1)
-    showNotification("Codelist saved.", type = "message")
+    showNotification(if (length(x) == 1L) "Codelist saved." else paste(length(x), "codelists saved."), type = "message")
   })
 
   open_new_data_source <- function(source = list(), title = "New data source") {

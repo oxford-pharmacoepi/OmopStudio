@@ -30,11 +30,13 @@ permission grants, and its saved JSON. The ID counter keeps its current value.
 Saving it creates a new source, with visibility defaulting to Private.
 Direct sharing is deferred until multi-user access is configured.
 
-The Codelists tab imports CSV and JSON files for plain codelists, concept set
-expressions and codelists with details. Imports resolve expression rules and
-use the configured Delphi vocabulary to add concept details. **Save** stores
-the result as private `codelist_with_details` JSON in `storage/codelist/`.
-Saved codelists can be copied under a new ID or permanently deleted.
+The Codelists tab can import multiple CSV and JSON files at once using the
+formats supported by `omopgenerics::importConceptSetExpression()`. Imports
+resolve expression rules and rebuild concept details from the configured
+Delphi vocabulary. **Save** gives each named codelist its own
+private element under its codelist name, with a separate ID and
+`codelist_with_details` JSON file in `storage/codelist/`. Saved codelists can
+be copied under a new ID or permanently deleted.
 
 The header reads the signed-in display name from the HDS landing page's
 same-origin `/api/profile` endpoint and links to the shared sign-out route.

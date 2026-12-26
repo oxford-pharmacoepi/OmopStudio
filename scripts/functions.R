@@ -107,33 +107,40 @@ read_tables <- function() {
     map(read_table)
 }
 
-import_codelist <- function(x) {
-  conceptSet <- tryCatch({
-    importConceptSetExpression(path = x)
-  }, error = function(e) NULL)
+import_codelist <- function(path, filename, vocabulary) {
+  # to respect naming
+  pth <- file.path(tempdir(), uniqueId())
+  file <- file.path(pth, filename)
+  dir.create(path = pth)
+  file.copy(from = path, to = file)
 
-  if (!is.null(codelist)) {
-    codelist <- asCodelistWithDetails(x = conceptSet, cdm = cdm)
-    return(codelist)
-  }
+  # import concepts
+  x <- importConceptSetExpression(path = file) |>
+    # needed because CodelistGenerator::asCodelistWithDetails.concept_set_expression
+    # does not exist yet
+    asCodelist() |>
+    asCodelistWithDetails(cdm = vocabulary)
 
-  # we treat codelist_with_details as bare codelists so we add the details using
-  # the internal vocabulary
-  codelist <- tryCatch({
-    importCodelist(path = x)
-  }, error = function(e) NULL)
+  # delete temporary file
+  unlink(x = pth, recursive = TRUE)
 
-  if (!is.null(codelist)) {
-    codelist <- asCodelistWithDetails(x = conceptSet, cdm = cdm)
-    return(codelist)
-  }
-
-  cli_abort(c(x = "Provide a valid file that contains a codelist definition."))
+  return(x)
 }
 
 read_codelist_upload <- function(path, filename) {
-  codelists <- filename |>
-    map(\(nm) import_codelist(x = file.path(path, nm))) |>
+  # in the future we can have multiple vocabularies
+  vocabulary <- cdmFromCon(
+    con = con,
+    cdmSchema = "vocabulary_delphi",
+    writeSchema = schema,
+    writePrefix = "vocab_",
+    .softValidation = TRUE
+  )
+
+  filename <- basename(filename)
+
+  # read all codelist
+  map2(path, filename, \(path, filename) import_codelist(path, filename, vocabulary)) |>
     bind()
 }
 

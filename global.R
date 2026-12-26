@@ -20,7 +20,4 @@ con <- connection()
 schema <- "omop_studio"
 db <- read_tables()
 
-cdm_schema <- "vocabulary_delphi"
-cdm <- cdmFromCon(con = con, cdmSchema = cdm_schema)
-
 user <- "orms0995"
