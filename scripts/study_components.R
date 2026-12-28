@@ -1,0 +1,217 @@
+study_component_labels <- c(
+    data_sources = "data source", codelists = "codelist", cohorts = "cohort",
+    data_source_modifications = "data source modification", analyses = "analysis"
+)
+study_library_types <- c(data_sources = "data_source", codelists = "codelist", cohorts = "cohort")
+
+study_component_name <- function(collection, name, item) {
+    if (collection == "data_source_modifications") {
+        return(paste0(name, ". ", cohort_field_label(item$data_source_modification_type)))
+    }
+    if (collection != "data_sources") return(name)
+    paste0(item$administrative_details$data_source_name, " (", name, ")")
+}
+
+study_component_choices <- function(collection, items) {
+    if (!length(items)) return(character())
+    labels <- imap_chr(items, \(item, name) study_component_name(collection, name, item))
+    set_names(names(items), unname(labels))
+}
+
+study_library_rows <- function(collection, user) {
+    type <- study_library_types[[collection]]
+    element_access_rows(user, type) |>
+        arrange(.data$name, .data$element_id)
+}
+
+read_study_library_items <- function(collection, ids, user) {
+    if (!is.character(ids) || !length(ids) || anyDuplicated(ids) ||
+        !all(ids %in% study_library_rows(collection, user)$element_id)) {
+        cli_abort("Check that all selected items are still available in your library.")
+    }
+    type <- study_library_types[[collection]]
+    list_flatten(map(ids, \(id) {
+        tryCatch(with_element_file(type, id, user, \(path, row) read_study_components(collection, path)),
+                 error = function(error) {
+            cli_abort("Could not read a selected item. Check that it is still available in your library.")
+        })
+    }))
+}
+
+read_study_components <- function(collection, path, filename = basename(path)) {
+    parsed <- read_json(path, simplifyVector = TRUE)
+    if (is.list(parsed) && is_string(parsed$sap_schema_version) && !is.null(parsed$study)) {
+        components <- OmopSap::importSap(path, validation = "none")[[collection]]
+    } else {
+        components <- switch(collection,
+            data_sources = read_data_sources(path),
+            cohorts = read_cohort(path, multiple = TRUE),
+            codelists = read_study_codelists(parsed, path, filename)
+        )
+    }
+    if (!length(components)) cli_abort("This file does not contain any {study_component_labels[[collection]]}s.")
+    components
+}
+
+read_study_codelists <- function(parsed, path, filename) {
+    if (is.list(parsed) && length(parsed) && !is.null(names(parsed))) {
+        if (every(parsed, \(item) is.data.frame(item) && "concept_id" %in% names(item))) {
+            return(map(omopgenerics::newCodelistWithDetails(parsed), \(item) {
+                list(type = "codelist_with_details", content = item)
+            }))
+        }
+        if (every(parsed, is.numeric)) {
+            return(map(omopgenerics::newCodelist(parsed), \(ids) {
+                list(type = "codelist", content = tibble(concept_id = ids))
+            }))
+        }
+    }
+
+    # The OmopGenerics JSON import uses the original filename for unnamed sets.
+    directory <- tempfile("study-codelist-")
+    if (!dir.create(directory, mode = "0700")) cli_abort("Could not prepare the codelist upload.")
+    on.exit(unlink(directory, recursive = TRUE))
+    file <- file.path(directory, paste0(tools::file_path_sans_ext(basename(filename)), ".json"))
+    if (!file.copy(path, file)) cli_abort("Could not read the codelist upload.")
+    rules <- omopgenerics::importConceptSetExpression(file, type = "json")
+    flags <- c("descendants", "mapped", "excluded")
+    if (any(map_lgl(rules, \(item) any(as.matrix(item[flags]))))) {
+        return(map(rules, \(item) list(type = "concept_set_expression", content = item)))
+    }
+    details <- omopgenerics::importCodelistWithDetails(file, type = "json")
+    map(details, \(item) list(type = "codelist_with_details", content = item))
+}
+
+format_study_codes <- function(item) {
+    content <- item$content
+    if (identical(item$type, "concept_set_expression")) {
+        return(paste(content$concept_id, content$descendants, content$mapped, content$excluded,
+                     sep = ", ", collapse = "\n"))
+    }
+    paste(content$concept_id, collapse = "\n")
+}
+
+study_codelist_values <- function(text, original) {
+    type <- original$type %||% "codelist"
+    if (!is.null(original) && identical(text, format_study_codes(original))) return(original)
+    if (!is_string(text)) cli_abort("Enter the concept IDs.")
+    if (!nzchar(trimws(text))) cli_abort("Enter the concept IDs.")
+    if (type == "concept_set_expression") {
+        lines <- trimws(strsplit(text, "\n", fixed = TRUE)[[1L]])
+        rows <- map(lines[nzchar(lines)], \(line) {
+            fields <- trimws(strsplit(paste0(line, " "), ",", fixed = TRUE)[[1L]])
+            if (length(fields) == 1L) fields <- c(fields, rep("FALSE", 3L))
+            if (length(fields) != 4L || !all(toupper(fields[-1L]) %in% c("TRUE", "FALSE"))) {
+                cli_abort("Enter an ID followed by three TRUE or FALSE flags, or an ID alone, on each line.")
+            }
+            tibble(concept_id = fields[[1L]], descendants = toupper(fields[[2L]]) == "TRUE",
+                   mapped = toupper(fields[[3L]]) == "TRUE", excluded = toupper(fields[[4L]]) == "TRUE")
+        }) |>
+            list_rbind()
+        rows$concept_id <- codelist_concept_ids(rows$concept_id)
+        entry <- omopgenerics::newConceptSetExpression(list(codes = rows))[[1L]]
+        return(list(type = type, content = entry))
+    }
+
+    ids <- parse_codelist_ids(text)
+    content <- tibble(concept_id = ids)
+    if (type == "codelist_with_details") {
+        content <- original$content[match(ids, original$content$concept_id), , drop = FALSE]
+        content$concept_id <- ids
+    }
+    list(type = type, content = content)
+}
+
+rename_study_references <- function(sap, collection, old, new) {
+    rename <- function(item, fields) {
+        for (field in intersect(fields, names(item))) {
+            value <- item[[field]]
+            matches <- value %in% old
+            if (any(matches)) {
+                value[matches] <- new
+                item[[field]] <- value
+            }
+        }
+        item
+    }
+
+    if (collection == "data_sources") {
+        sap$data_source_modifications <- map(sap$data_source_modifications, rename, "data_source_name")
+        sap$analyses <- map(sap$analyses, rename, "data_source_name")
+    } else {
+        field <- if (collection == "cohorts") "target_cohort" else "concept_set"
+        sap$cohorts <- map(sap$cohorts, \(item) {
+            item$base_cohort <- rename(item$base_cohort, field)
+            item
+        })
+        if (collection == "cohorts") {
+            version <- sap$sap_schema_version
+            sap$analyses <- map(sap$analyses, \(item) {
+                schema <- study_analysis_schema("analyses", version, item$analysis_type)
+                rename(item, schema$argument[schema$type %in% c("cohort_name", "cohort_names")])
+            })
+        }
+    }
+    sap
+}
+
+set_study_component <- function(sap, collection, old, name, item) {
+    if (!is_string(name) || !nzchar(name)) cli_abort("Enter the {study_component_labels[[collection]]} name.")
+    items <- sap[[collection]]
+    if (name %in% names(items) && !identical(old, name)) {
+        identifier <- if (collection == "data_sources") "acronym" else "name"
+        cli_abort("Choose a unique {study_component_labels[[collection]]} {identifier} for this study.")
+    }
+    if (!is.null(old)) items[[old]] <- NULL
+    if (collection == "codelists") {
+        contents <- set_names(list(item$content), name)
+        item <- switch(item$type,
+            codelist = omopgenerics::newCodelist(map(contents, "concept_id")),
+            codelist_with_details = omopgenerics::newCodelistWithDetails(contents),
+            concept_set_expression = omopgenerics::newConceptSetExpression(contents)
+        )
+    }
+    items[[name]] <- item
+    sap[[collection]] <- items
+    if (!is.null(old) && !identical(old, name) && collection %in% names(study_library_types)) {
+        sap <- rename_study_references(sap, collection, old, name)
+    }
+    sap
+}
+
+check_study_batch_names <- function(sap, collection, items) {
+    keys <- names(items)
+    if (length(keys) != length(items) || anyNA(keys) || any(!nzchar(trimws(keys)))) {
+        cli_abort("Each item needs a name. Add unnamed items individually to name them.")
+    }
+    conflicts <- unique(c(keys[duplicated(keys)], intersect(keys, names(sap[[collection]]))))
+    if (length(conflicts)) {
+        cli_abort(c("These names or acronyms are already in use: {conflicts}.",
+                    "i" = "Change the selection or add the conflicting items individually to rename them."))
+    }
+}
+
+remove_study_component <- function(sap, collection, name) {
+    if (collection %in% names(study_analysis_components)) {
+        sap[[collection]][[name]] <- NULL
+        return(sap)
+    }
+    previous <- OmopSap::checkSap(sap, validation = "silent")
+    sap[[collection]][[name]] <- NULL
+    missing <- OmopSap::checkSap(sap, validation = "silent") |>
+        anti_join(previous, by = c("path", "message"))
+    if (nrow(missing)) {
+        cli_abort(c("Update these references before removing this item.", set_names(missing$message, rep("i", nrow(missing)))))
+    }
+    sap
+}
+
+check_study_cohort_targets <- function(sap, name, old, base) {
+    target <- base$target_cohort
+    visited <- c(name, old)
+    while (length(target)) {
+        if (target %in% visited) cli_abort("Choose a target cohort that does not refer back to this cohort.")
+        visited <- c(visited, target)
+        target <- sap$cohorts[[target]]$base_cohort$target_cohort
+    }
+}

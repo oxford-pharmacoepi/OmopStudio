@@ -21,7 +21,7 @@ visibility_options <- c(
   public_write = "Public write"
 )
 
-data_source_form <- function(source = list()) {
+data_source_form <- function(source = list(), prefix = "") {
   values <- list_flatten(source, name_spec = "{inner}")
   section_labels <- c(
     administrative_details = "Administrative details",
@@ -53,7 +53,7 @@ data_source_form <- function(source = list()) {
   compulsory_fields <- c("dataSourceName", "dataSourceAcronym")
 
   imap(data_source_schema, \(fields, section) {
-    heading_id <- paste0("new_source_", section)
+    heading_id <- paste0(prefix, "new_source_", section)
     tags$section(
       class = "studio-source-form-section",
       `aria-labelledby` = heading_id,
@@ -64,25 +64,43 @@ data_source_form <- function(source = list()) {
       tags$div(
         class = "studio-source-form-fields",
         map(fields, \(field) {
+          id <- paste0(prefix, field)
           label <- field_labels[[field]]
           key <- tolower(gsub("([a-z])([A-Z])", "\\1_\\2", field))
           value <- coalesce(as.character(values[[key]] %||% ""), "")
           if (field %in% single_line_fields) {
             compulsory <- field %in% compulsory_fields
             if (compulsory) label <- paste(label, "*")
-            control <- textInput(field, label, value = value, width = "100%")
+            control <- textInput(id, label, value = value, width = "100%")
             if (compulsory) {
               control <- htmltools::tagQuery(control)$find("input")$
                 addAttrs(required = NA)$allTags()
             }
             control
           } else {
-            textAreaInput(field, label, value = value, width = "100%", rows = 3, resize = "vertical")
+            textAreaInput(id, label, value = value, width = "100%", rows = 3, resize = "vertical")
           }
         })
       )
     )
   })
+}
+
+data_source_arguments <- function(input, prefix = "") {
+  data_source_schema |>
+    unlist(use.names = FALSE) |>
+    set_names() |>
+    map(\(field) {
+      value <- trimws(input[[paste0(prefix, field)]] %||% "")
+      if (isTRUE(nzchar(value, keepNA = TRUE))) value else NULL
+    })
+}
+
+read_data_sources <- function(path) {
+  sources <- read_json(path, simplifyVector = TRUE)
+  if (!is.list(sources) || !length(sources)) cli_abort("Choose a data source JSON file.")
+  sources <- map_depth(sources, 3L, \(value) if (identical(value, NA)) NA_character_ else value)
+  OmopSap::newSapDataSource(sources)
 }
 
 connection <- function() {
@@ -147,21 +165,51 @@ import_codelist <- function(path, filename, vocabulary) {
   return(x)
 }
 
-read_codelist_upload <- function(path, filename) {
-  # in the future we can have multiple vocabularies
-  vocabulary <- cdmFromCon(
+codelist_vocabulary <- function() {
+  cdmFromCon(
     con = con,
     cdmSchema = "vocabulary_delphi",
     writeSchema = schema,
     writePrefix = "vocab_",
     .softValidation = TRUE
   )
+}
 
+read_codelist_upload <- function(path, filename) {
+  vocabulary <- codelist_vocabulary()
   filename <- basename(filename)
 
   # read all codelist
   map2(path, filename, \(path, filename) import_codelist(path, filename, vocabulary)) |>
     bind()
+}
+
+codelist_concept_ids <- function(ids) {
+  integers <- suppressWarnings(as.integer(ids))
+  if (!length(ids) || anyNA(integers) || any(integers <= 0L) || !all(grepl("^[0-9]+$", ids))) {
+    cli_abort("Enter positive whole-number OMOP concept IDs.")
+  }
+  integers
+}
+
+parse_codelist_ids <- function(text) {
+  if (!is_string(text) || !nzchar(trimws(text))) cli_abort("Enter the concept IDs.")
+  ids <- trimws(strsplit(text, "[,[:space:]]+")[[1L]])
+  sort(unique(codelist_concept_ids(ids[nzchar(ids)])))
+}
+
+edit_codelist_codes <- function(codes, text) {
+  if (identical(text, paste(codes$concept_id, collapse = "\n"))) return(codes)
+  ids <- parse_codelist_ids(text)
+  added <- setdiff(ids, codes$concept_id)
+  codes <- filter(codes, .data$concept_id %in% .env$ids)
+  if (length(added)) {
+    details <- asCodelistWithDetails(newCodelist(list(codes = added)), cdm = codelist_vocabulary())[[1L]]
+    missing <- setdiff(added, details$concept_id[!is.na(details$concept_name)])
+    if (length(missing)) cli_abort("These concept IDs are unavailable in the vocabulary: {missing}.")
+    codes <- bind_rows(codes, details)
+  }
+  arrange(codes, .data$concept_id)
 }
 
 cohort_json_vector <- function(x, infinity = FALSE) {
@@ -188,9 +236,9 @@ cohort_json_fields <- function(x) {
   })
 }
 
-read_cohort <- function(path) {
+read_cohort <- function(path, multiple = FALSE) {
   x <- read_json(path)
-  if (!is.list(x) || length(x) != 1L || is.null(names(x))) {
+  if (!is.list(x) || !length(x) || (!multiple && length(x) != 1L) || is.null(names(x))) {
     cli_abort("Choose a JSON file containing one named OmopSap cohort.")
   }
 
@@ -208,6 +256,7 @@ prefix <- function(type) {
     "data_source" = "ds",
     "cohort" = "ch",
     "analysis" = "an",
+    "study" = "st",
     "codelist" = "cd"
   )
 }
@@ -218,6 +267,8 @@ type_from_id <- function(id) {
     "cohort"
   } else if (startsWith(id, "an")) {
     "analysis"
+  } else if (startsWith(id, "st")) {
+    "study"
   } else if (startsWith(id, "cd")) {
     "codelist"
   } else {
@@ -255,59 +306,6 @@ reset_counters <- function() {
   c("data_source", "cohort", "analysis", "codelist") |>
     map(\(x) update_counter(x, num = 1))
 }
-visible_element <- function(user, type) {
-  elements <- db$elements |>
-    filter(.data$element_type == .env$type)
-  owned <- elements |>
-    filter(.data$owner_id == .env$user) |>
-    pull("element_id")
-  shared_read <- db$permissions |>
-    filter(
-      .data$user_id == .env$user &
-        .data$element_type == .env$type &
-        .data$permission == "read"
-    ) |>
-    pull("element_id")
-  shared_write <- db$permissions |>
-    filter(
-      .data$user_id == .env$user &
-        .data$element_type == .env$type &
-        .data$permission == "write"
-    ) |>
-    pull("element_id")
-  public_read <- elements |>
-    filter(
-      .data$owner_id != .env$user &
-        .data$visibility == "public_read"
-    ) |>
-    pull("element_id")
-  public_write <- elements |>
-    filter(
-      .data$owner_id != .env$user &
-        .data$visibility == "public_write"
-    ) |>
-    pull("element_id")
-
-  shared_write <- setdiff(shared_write, owned)
-  public_write <- setdiff(public_write, c(owned, shared_write))
-  shared_read <- setdiff(shared_read, c(owned, shared_write, public_write))
-  public_read <- setdiff(public_read, c(owned, shared_write, public_write, shared_read))
-
-  list(
-    owned = owned,
-    shared_read = shared_read,
-    shared_write = shared_write,
-    public_read = public_read,
-    public_write = public_write
-  )
-}
-visible_element_rows <- function(type, access) {
-  ids <- unlist(access, use.names = FALSE)
-  db$elements |>
-    filter(.data$element_type == .env$type, .data$element_id %in% .env$ids) |>
-    select("element_id", "name", "visibility") |>
-    collect()
-}
 create_element <- function(type, id, name, owner_id, visibility) {
   dbExecute(
     conn = con,
@@ -320,24 +318,18 @@ create_element <- function(type, id, name, owner_id, visibility) {
   )
 }
 update_element <- function(type, id, user, name, visibility = NULL) {
-  rows_updated <- dbExecute(
+  require_element_access(type, id, user, c("owner", "write"), lock = "UPDATE")
+  dbExecute(
     conn = con,
     statement = paste(
       "UPDATE", db_name(table = "elements"), "AS element",
       "SET name = COALESCE($1, element.name), updated_at = CURRENT_TIMESTAMP,",
       "visibility = CASE WHEN element.owner_id = $4",
       "THEN COALESCE($5, element.visibility) ELSE element.visibility END",
-      "WHERE element.element_type = $2 AND element.element_id = $3",
-      "AND (element.owner_id = $4 OR element.visibility = 'public_write' OR EXISTS (",
-      "SELECT 1 FROM", db_name(table = "permissions"), "AS access_grant",
-      "WHERE access_grant.element_type = element.element_type AND access_grant.element_id = element.element_id",
-      "AND access_grant.user_id = $4 AND access_grant.permission = 'write'))"
+      "WHERE element.element_type = $2 AND element.element_id = $3"
     ),
     params = list(name %||% NA_character_, type, id, user, visibility %||% NA_character_)
   )
-  if (rows_updated == 0L) {
-    cli_abort("The element is unavailable or you do not have permission to edit it.")
-  }
 }
 save_element <- function(x, type, id, user, name, visibility) {
   allocate_id <- is.null(id)
@@ -371,6 +363,7 @@ save_element <- function(x, type, id, user, name, visibility) {
   }, add = TRUE)
 
   dbWithTransaction(con, {
+    dbExecute(con, "SET TRANSACTION ISOLATION LEVEL READ COMMITTED")
     if (allocate_id) {
       create_element(type = type, id = id, name = name, owner_id = user, visibility = visibility)
       # Publish without replacing any file already associated with the ID.
@@ -397,17 +390,8 @@ delete_element <- function(type, id, user) {
   })
 
   dbWithTransaction(con, {
-    owned <- dbGetQuery(
-      con,
-      paste(
-        "SELECT 1 FROM", db_name(table = "elements"),
-        "WHERE element_type = $1 AND element_id = $2 AND owner_id = $3 FOR UPDATE"
-      ),
-      params = list(type, id, user)
-    )
-    if (nrow(owned) == 0L) {
-      cli_abort("Only the owner can delete this element.")
-    }
+    dbExecute(con, "SET TRANSACTION ISOLATION LEVEL READ COMMITTED")
+    require_element_access(type, id, user, "owner", lock = "UPDATE")
 
     dbExecute(
       con,
@@ -475,15 +459,33 @@ element_row <- function(name, id, access, visibility, type) {
         `aria-label` = visibility_label,
         icon(switch(visibility, private = "lock", public_read = "eye", public_write = "pen"))
       ),
-      tags$span(name)
+      tags$span(
+        name,
+        if (type == "study" && access %in% c("shared_read", "shared_write")) {
+          tags$small(class = "d-block text-muted", element_share_labels[[sub("^shared_", "", access)]])
+        }
+      )
     ),
     tags$div(
       class = "studio-source-actions",
-      if (type %in% c("data_source", "cohort")) {
+      if (type != "study") {
+        element_action("View", "eye", TRUE, "btn-outline-secondary", id, type)
+      },
+      if (type != "study" || access != "shared_read") {
         element_action("Edit", "pen-to-square", access %in% c("owned", "shared_write", "public_write"), "btn-outline-secondary", id, type)
       },
-      element_action("Copy", "copy", TRUE, "btn-outline-secondary", id, type),
-      element_action("Delete", "xmark", access == "owned", "btn-outline-danger", id, type),
+      if (type != "study" || access == "owned") {
+        element_action("Copy", "copy", TRUE, "btn-outline-secondary", id, type)
+      },
+      if (type != "study") {
+        element_action("Delete", "xmark", access == "owned", "btn-outline-danger", id, type)
+      },
+      if (type == "study") {
+        element_action("Review", "clipboard-check", TRUE, "btn-outline-secondary", id, type)
+      },
+      if (access == "owned") {
+        element_action("Share", "user-plus", TRUE, "btn-outline-secondary", id, type)
+      },
       if (type %in% c("data_source", "cohort")) {
         downloadLink(
           paste0("export_", type, "_", id),
@@ -497,7 +499,7 @@ element_row <- function(name, id, access, visibility, type) {
   )
 }
 
-element_sections <- function(elements, access, type) {
+element_sections <- function(elements, type) {
   section_names <- c(
     owned = "Owned by me",
     shared_write = "Shared with write access",
@@ -508,12 +510,11 @@ element_sections <- function(elements, access, type) {
   element_label <- switch(type, codelist = "codelists", cohort = "cohorts", "data sources")
 
   imap(section_names, \(title, access_type) {
-    ids <- access[[access_type]]
-    rows <- filter(elements, .data$element_id %in% .env$ids)
+    rows <- filter(elements, .data$access == .env$access_type)
 
     tags$details(
       class = "studio-source-group",
-      open = if (access_type == "owned") "open" else NULL,
+      open = if (access_type == "owned" || (nrow(rows) && startsWith(access_type, "shared_"))) "open" else NULL,
       tags$summary(
         tags$span(class = "studio-section-title", title),
         tags$span(class = "studio-section-count", paste0("(", nrow(rows), ")"))

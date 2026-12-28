@@ -15,6 +15,12 @@ library(CodelistGenerator)
 
 source("scripts/functions.R")
 source("scripts/cohort_form.R")
+source("scripts/study_analysis_form.R")
+source("scripts/study_components.R")
+source("scripts/study_component_editor.R")
+source("scripts/study_review.R")
+source("scripts/element_sharing.R")
+source("scripts/studies.R")
 
 hosted <- identical(Sys.getenv("OMOPSTUDIO_HOSTED"), "true")
 schema <- Sys.getenv("OMOPSTUDIO_SCHEMA", "omop_studio")

@@ -28,6 +28,7 @@ page_navbar(
   window_title = "OmopStudio | Health Data Sciences",
   header = tags$head(
     tags$link(rel = "stylesheet", type = "text/css", href = "studio.css"),
+    tags$link(rel = "stylesheet", href = "study-review.css"),
     if (hosted) tagList(
       tags$link(rel = "stylesheet", href = "/assets/hds-profile.css"),
       tags$script(src = "/assets/hds-profile.js", defer = NA)
@@ -168,14 +169,73 @@ page_navbar(
       )
     )
   ),
+  nav_panel_hidden(
+    value = "libraryView",
+    tags$main(
+      class = "studio-section",
+      tags$div(
+        class = "studio-source-heading",
+        tags$h1(textOutput("library_view_title", inline = TRUE)),
+        actionButton("back_from_library_view", "Back to library", class = "btn-outline-secondary")
+      ),
+      uiOutput("library_view_body")
+    )
+  ),
   # studies ----
   nav_panel(
     title = "Studies",
     value = "studies",
     tags$main(
       class = "studio-section",
-      tags$h1("Studies"),
-      tags$p("Study management will be developed here.")
+      tags$div(
+        class = "studio-source-heading",
+        tags$h1("Studies"),
+        tags$div(
+          class = "d-flex flex-wrap gap-2",
+          actionButton("import_study", "Import", icon = icon("upload"), class = "btn-outline-secondary"),
+          actionButton("new_study", "New study", icon = icon("plus"), class = "btn-primary")
+        )
+      ),
+      uiOutput("study_list")
+    )
+  ),
+  nav_panel_hidden(
+    value = "studyForm",
+    tags$main(
+      class = "studio-section",
+      tags$div(
+        class = "studio-source-heading",
+        tags$h1(textOutput("study_form_title", inline = TRUE)),
+        tags$div(
+          class = "d-flex flex-wrap gap-2",
+          actionButton("back_to_studies", "Back to studies", class = "btn-outline-secondary"),
+          actionButton("review_study", "Review", class = "btn-outline-primary"),
+          actionButton("save_study", "Save draft", class = "btn-primary")
+        )
+      ),
+      tags$section(
+        class = "studio-source-form-section",
+        tags$h2("Study details"),
+        uiOutput("study_fields", class = "studio-source-form-fields")
+      ),
+      uiOutput("study_contents")
+    )
+  ),
+  nav_panel_hidden(
+    value = "studyReview",
+    tags$main(
+      class = "studio-section",
+      tags$div(
+        class = "studio-source-heading flex-wrap",
+        tags$h1("Review study"),
+        tags$div(
+          class = "d-flex flex-wrap gap-2 align-items-center",
+          uiOutput("study_review_navigation"),
+          uiOutput("study_review_exports", class = "d-flex flex-wrap gap-2")
+        )
+      ),
+      uiOutput("study_review_checks"),
+      uiOutput("study_review_preview")
     )
   ),
   nav_spacer(),

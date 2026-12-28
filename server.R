@@ -13,7 +13,12 @@ server <- function(input, output, session) {
     user <- development_user
   }
 
-  elements_updated <- reactiveVal(0)
+  elements_updated <- reactiveVal(0L)
+  element_share_server(input, output, session, user, elements_updated)
+  study_server(input, output, session, user, elements_updated)
+
+  library_tabs <- element_tabs[names(element_tabs) != "study"]
+  library_preview <- reactiveVal(NULL)
   current_data_source <- reactiveVal(NULL)
   current_codelist <- reactiveVal(NULL)
   current_cohort <- reactiveVal(NULL)
@@ -30,52 +35,90 @@ server <- function(input, output, session) {
         filename = filename,
         contentType = "application/json",
         content = function(file) {
-          access <- visible_element(user, type)
-          if (!element_id %in% unlist(access, use.names = FALSE)) {
-            cli_abort("You do not have permission to export this {label}.")
-          }
-          path <- element_path(type, element_id)
-          if (!suppressWarnings(file.copy(path, file))) {
-            cli_abort("Could not export the saved {label}.")
-          }
+          with_element_file(type, element_id, user, \(path, row) {
+            if (!suppressWarnings(file.copy(path, file))) cli_abort("Could not export the saved {label}.")
+          })
         }
       )
     })
   }
 
-  output$data_source_sections <- renderUI({
-    elements_updated()
-    access <- visible_element(user, "data_source")
-    data_sources <- visible_element_rows("data_source", access)
-    register_element_downloads(data_sources, "data_source", "data source")
-    element_sections(data_sources, access, "data_source")
+  library_rows <- imap(library_tabs, \(tab, type) {
+    rows <- reactiveVal(NULL)
+    observe({
+      req(input$studio_nav %in% c(tab, if (type %in% c("cohort", "codelist")) "cohortForm"))
+      elements_updated()
+      invalidateLater(2000L, session)
+      rows(element_access_rows(user, type))
+    })
+    output[[paste0(type, "_sections")]] <- renderUI({
+      visible <- req(rows())
+      if (type %in% c("data_source", "cohort")) register_element_downloads(visible, type, gsub("_", " ", type))
+      element_sections(visible, type)
+    })
+    rows
   })
 
-  output$codelist_sections <- renderUI({
-    elements_updated()
-    access <- visible_element(user, "codelist")
-    element_sections(visible_element_rows("codelist", access), access, "codelist")
+  read_library_item <- function(type, id, edit = FALSE) {
+    allowed <- if (edit) c("owner", "write") else c("owner", "read", "write")
+    tryCatch(with_element_file(type, id, user, \(path, row) {
+      contents <- switch(type,
+        data_source = read_json(path, simplifyVector = TRUE),
+        cohort = read_cohort(path),
+        codelist = newCodelistWithDetails(read_json(path, simplifyVector = TRUE))
+      )
+      list(contents = contents, name = row$name[[1L]], visibility = row$visibility[[1L]], role = row$role[[1L]])
+    }, allowed), element_access_denied = function(error) {
+      showNotification(conditionMessage(error), type = "error")
+      NULL
+    }, error = function(error) {
+      showNotification("Could not open the saved item.", type = "error")
+      NULL
+    })
+  }
+
+  open_library_view <- function(type, id) {
+    saved <- read_library_item(type, id)
+    if (is.null(saved)) return(FALSE)
+    library_preview(list(type = type, id = id, title = saved$name, contents = saved$contents[[1L]]))
+    nav_select("studio_nav", selected = "libraryView")
+    TRUE
+  }
+
+  iwalk(library_tabs, \(tab, type) {
+    event <- paste0("view_", type, "_id")
+    observeEvent(input[[event]], {
+      req(input$studio_nav == tab)
+      open_library_view(type, input[[event]])
+    })
+  })
+  output$library_view_title <- renderText({
+    library_preview()$title %||% ""
+  })
+  output$library_view_body <- renderUI({
+    preview <- library_preview()
+    if (is.null(preview)) return(NULL)
+    tags$article(class = "study-review", switch(preview$type,
+      data_source = review_data_source(preview$contents),
+      cohort = review_cohort(preview$contents),
+      codelist = study_review_codelist(list(type = "codelist", content = preview$contents), expanded = FALSE)
+    ))
+  })
+  outputOptions(output, "library_view_title", suspendWhenHidden = FALSE)
+  outputOptions(output, "library_view_body", suspendWhenHidden = FALSE)
+  observeEvent(input$back_from_library_view, {
+    preview <- req(library_preview())
+    library_preview(NULL)
+    nav_select("studio_nav", selected = library_tabs[[preview$type]])
   })
 
   # Cohorts ----
   cohort_types <- cohort_type_choices("cohort")
   inclusion_types <- cohort_type_choices("cohort_inclusion")
 
-  cohort_rows <- reactive({
-    elements_updated()
-    access <- visible_element(user, "cohort")
-    list(access = access, rows = visible_element_rows("cohort", access))
-  })
-
-  output$cohort_sections <- renderUI({
-    cohorts <- cohort_rows()
-    register_element_downloads(cohorts$rows, "cohort", "cohort")
-    element_sections(cohorts$rows, cohorts$access, "cohort")
-  })
-
   cohort_choices <- reactive({
     form <- req(current_cohort())
-    cohort_rows()$rows |>
+    req(library_rows$cohort()) |>
       add_count(.data$name) |>
       filter(.data$n == 1L, !.data$element_id %in% .env$form$id) |>
       arrange(.data$name) |>
@@ -83,9 +126,7 @@ server <- function(input, output, session) {
   })
 
   codelist_choices <- reactive({
-    elements_updated()
-    access <- visible_element(user, "codelist")
-    visible_element_rows("codelist", access) |>
+    req(library_rows$codelist()) |>
       add_count(.data$name) |>
       filter(.data$n == 1L) |>
       arrange(.data$name) |>
@@ -137,31 +178,16 @@ server <- function(input, output, session) {
   })
 
   open_saved_cohort <- function(id, copy = FALSE) {
-    req(is_string(id))
-    access <- visible_element(user, "cohort")
-    allowed_ids <- if (copy) {
-      unlist(access, use.names = FALSE)
-    } else {
-      c(access$owned, access$shared_write, access$public_write)
-    }
-    if (!id %in% allowed_ids) {
-      showNotification("You do not have permission for this action.", type = "error")
-      return()
-    }
+    req(input$studio_nav == "cohorts", is_string(id))
+    saved <- read_library_item("cohort", id, edit = !copy)
+    if (is.null(saved)) return()
 
-    cohort <- tryCatch(read_cohort(element_path("cohort", id)), error = function(error) {
-      showNotification("Could not open the saved cohort.", type = "error")
-      NULL
-    })
-    if (is.null(cohort)) return()
-
+    cohort <- saved$contents
     name <- names(cohort)[[1L]]
     if (copy) {
       open_cohort("Copy cohort", paste(name, "(copy)"), cohort[[1L]])
     } else {
-      visibility <- visible_element_rows("cohort", list(id)) |> pull("visibility")
-      req(is_string(visibility))
-      open_cohort("Edit cohort", name, cohort[[1L]], id, visibility, id %in% access$owned)
+      open_cohort("Edit cohort", name, cohort[[1L]], id, saved$visibility, saved$role == "owner")
     }
   }
 
@@ -174,11 +200,12 @@ server <- function(input, output, session) {
   })
 
   output$cohort_form_title <- renderText({
-    req(current_cohort())$title
+    current_cohort()$title %||% ""
   })
 
   output$cohort_details <- renderUI({
-    form <- req(current_cohort())
+    form <- current_cohort()
+    if (is.null(form)) return(NULL)
     tagList(
       textInput("cohort_name", "Cohort name *", value = form$name, width = "100%"),
       if (form$can_change_visibility) {
@@ -200,7 +227,8 @@ server <- function(input, output, session) {
   })
 
   output$cohort_base_fields <- renderUI({
-    form <- req(current_cohort())
+    form <- current_cohort()
+    if (is.null(form)) return(NULL)
     type <- input$cohort_type
     req(is_string(type), type %in% cohort_types)
     values <- if (identical(form$base$cohort_type, type)) form$base else list()
@@ -382,8 +410,8 @@ server <- function(input, output, session) {
 
   # Codelists ----
 
-  review_codelists <- function(x, title, rename = FALSE) {
-    current_codelist(list(x = x, title = title, rename = rename))
+  review_codelists <- function(x, title, rename = FALSE, id = NULL) {
+    current_codelist(list(x = x, title = title, rename = rename, id = id))
     showModal(modalDialog(
       title = title,
       fade = FALSE,
@@ -391,6 +419,10 @@ server <- function(input, output, session) {
         textInput("codelist_name", "Name", value = names(x)[[1L]])
       } else {
         tags$ul(map(names(x), tags$li))
+      },
+      if (!is.null(id)) {
+        textAreaInput("codelist_codes", "Concept IDs", paste(x[[1L]]$concept_id, collapse = "\n"),
+                      rows = 7, width = "100%")
       },
       footer = tagList(
         actionButton("cancel_codelist", "Cancel", class = "btn-secondary"),
@@ -426,24 +458,28 @@ server <- function(input, output, session) {
     review_codelists(x, "Import codelists")
   })
 
-  observeEvent(input$copy_codelist_id, {
-    id <- input$copy_codelist_id
-    req(is_string(id))
-    access <- visible_element(user, "codelist")
-    if (!id %in% unlist(access, use.names = FALSE)) {
-      showNotification("You do not have permission to copy this codelist.", type = "error")
-      return()
-    }
-
-    x <- tryCatch(
-      newCodelistWithDetails(read_json(element_path("codelist", id), simplifyVector = TRUE)),
-      error = function(error) {
-        showNotification("Could not open the saved codelist.", type = "error")
-        NULL
+  open_saved_codelist <- function(id, copy = FALSE) {
+    req(input$studio_nav == "codelists", is_string(id))
+    saved <- read_library_item("codelist", id, edit = !copy)
+    if (is.null(saved)) return()
+    x <- saved$contents
+    if (copy) {
+      review_codelists(x, "Copy codelist", rename = length(x) == 1L)
+    } else {
+      if (length(x) != 1L) {
+        showNotification("Choose a codelist with one saved definition to edit.", type = "error")
+        return()
       }
-    )
-    if (is.null(x)) return()
-    review_codelists(x, "Copy codelist", rename = length(x) == 1L)
+      review_codelists(x, "Edit codelist", rename = TRUE, id = id)
+    }
+  }
+
+  observeEvent(input$copy_codelist_id, {
+    open_saved_codelist(input$copy_codelist_id, copy = TRUE)
+  })
+
+  observeEvent(input$edit_codelist_id, {
+    open_saved_codelist(input$edit_codelist_id)
   })
 
   observeEvent(input$cancel_codelist, {
@@ -452,6 +488,7 @@ server <- function(input, output, session) {
   })
 
   observeEvent(input$save_codelist, {
+    req(input$studio_nav == "codelists")
     draft <- current_codelist()
     x <- req(draft$x)
     if (draft$rename) {
@@ -462,12 +499,20 @@ server <- function(input, output, session) {
       }
       names(x) <- name
     }
+    if (!is.null(draft$id)) {
+      codes <- tryCatch(edit_codelist_codes(x[[1L]], input$codelist_codes), error = function(error) {
+        showNotification("Could not update the concept IDs. Check the IDs and vocabulary.", type = "error")
+        NULL
+      })
+      if (is.null(codes)) return()
+      x[[1L]] <- codes
+    }
 
     saved <- imap_lgl(x, \(codes, name) {
       tryCatch({
         save_element(
-          x = set_names(list(codes), name), type = "codelist", id = NULL,
-          user = user, name = name, visibility = "private"
+          x = set_names(list(codes), name), type = "codelist", id = draft$id,
+          user = user, name = name, visibility = if (is.null(draft$id)) "private"
         )
         TRUE
       }, error = function(error) FALSE)
@@ -475,9 +520,10 @@ server <- function(input, output, session) {
     if (any(saved)) elements_updated(elements_updated() + 1)
 
     if (!all(saved)) {
-      review_codelists(x[!saved], draft$title, draft$rename)
+      if (is.null(draft$id) && any(saved)) review_codelists(x[!saved], draft$title, draft$rename)
       showNotification(
-        paste0("Saved ", sum(saved), " of ", length(x), " codelists. Retry to save the remaining codelists."),
+        if (!is.null(draft$id)) "Could not save this codelist. Check your access and try again."
+        else paste0("Saved ", sum(saved), " of ", length(x), " codelists. Retry to save the remaining codelists."),
         type = "error"
       )
       return()
@@ -520,13 +566,11 @@ server <- function(input, output, session) {
     req(isTRUE(session$`@fileUploadContext`()$owns(path)))
 
     source <- tryCatch({
-      sources <- read_json(path, simplifyVector = TRUE)
-      if (!is.list(sources) || length(sources) != 1L) {
+      sources <- read_data_sources(path)
+      if (length(sources) != 1L) {
         cli_abort("Choose a JSON export containing one data source.")
       }
-      # The JSON representation of a missing text value reads back as logical NA.
-      sources <- map_depth(sources, 3L, \(value) if (identical(value, NA)) NA_character_ else value)
-      newSapDataSource(sources)[[1L]]
+      sources[[1L]]
     }, error = function(error) {
       showNotification("Could not import the file. Choose a JSON export containing one data source.", type = "error")
       NULL
@@ -539,42 +583,16 @@ server <- function(input, output, session) {
   })
 
   open_saved_data_source <- function(source_id, copy = FALSE) {
-    req(is_string(source_id))
-    access <- visible_element(user, "data_source")
-    allowed_ids <- if (copy) {
-      unlist(access, use.names = FALSE)
-    } else {
-      c(access$owned, access$shared_write, access$public_write)
-    }
-    if (!source_id %in% allowed_ids) {
-      showNotification("You do not have permission for this action.", type = "error")
-      return()
-    }
-
-    source <- tryCatch(
-      read_json(element_path("data_source", source_id), simplifyVector = TRUE)[[1L]],
-      error = function(error) {
-        showNotification("Could not open the saved data source.", type = "error")
-        NULL
-      }
-    )
-    if (is.null(source)) return()
-
-    visibility <- if (copy) {
-      "private"
-    } else {
-      db$elements |>
-        filter(.data$element_type == "data_source", .data$element_id == .env$source_id) |>
-        pull("visibility")
-    }
-    req(visibility)
+    req(input$studio_nav == "dataSources", is_string(source_id))
+    saved <- read_library_item("data_source", source_id, edit = !copy)
+    if (is.null(saved)) return()
 
     current_data_source(list(
       id = if (copy) NULL else source_id,
-      source = source,
+      source = saved$contents[[1L]],
       title = if (copy) "Copy data source" else "Edit data source",
-      visibility = visibility,
-      can_change_visibility = copy || source_id %in% access$owned
+      visibility = if (copy) "private" else saved$visibility,
+      can_change_visibility = copy || saved$role == "owner"
     ))
     nav_select("studio_nav", selected = "dataSourceForm")
   }
@@ -651,12 +669,12 @@ server <- function(input, output, session) {
   })
 
   output$data_source_form_title <- renderText({
-    form <- req(current_data_source())
-    form$title
+    current_data_source()$title %||% ""
   })
 
   output$data_source_form <- renderUI({
-    form <- req(current_data_source())
+    form <- current_data_source()
+    if (is.null(form)) return(NULL)
     tagList(
       if (form$can_change_visibility) {
         selectInput(
@@ -680,14 +698,59 @@ server <- function(input, output, session) {
 
   observeEvent(input$studio_nav, {
     if (input$studio_nav != "dataSourceForm") current_data_source(NULL)
+    if (input$studio_nav != "libraryView") library_preview(NULL)
+    if (input$studio_nav != "codelists" && !is.null(current_codelist())) {
+      current_codelist(NULL)
+      removeModal()
+    }
     if (input$studio_nav != "cohortForm") {
       current_cohort(NULL)
+      cohort_inclusions(list())
       if (!is.null(current_inclusion())) {
         current_inclusion(NULL)
         removeModal()
       }
     }
   }, priority = 10)
+
+  observe({
+    tab <- req(input$studio_nav)
+    item <- switch(tab,
+      libraryView = library_preview(),
+      dataSourceForm = list(type = "data_source", id = current_data_source()$id),
+      cohortForm = list(type = "cohort", id = current_cohort()$id),
+      codelists = list(type = "codelist", id = current_codelist()$id)
+    )
+    req(!is.null(item$id))
+    invalidateLater(2000L, session)
+    roles <- unname(element_roles[element_access_rows(user, item$type, item$id)$access])
+    if (any(roles %in% c("owner", "write")) || (tab == "libraryView" && length(roles))) return()
+
+    switch(tab,
+      libraryView = library_preview(NULL),
+      dataSourceForm = current_data_source(NULL),
+      cohortForm = {
+        current_cohort(NULL)
+        cohort_inclusions(list())
+        if (!is.null(current_inclusion())) removeModal()
+        current_inclusion(NULL)
+      },
+      codelists = {
+        current_codelist(NULL)
+        removeModal()
+      }
+    )
+    if (length(roles) && open_library_view(item$type, item$id)) {
+      showNotification("You now have view access to the saved item.", type = "message")
+    } else {
+      nav_select("studio_nav", selected = library_tabs[[item$type]])
+      showNotification("Your access to this item has been revoked.", type = "warning")
+    }
+  })
+  for (name in c("data_source_form_title", "data_source_form", "cohort_form_title", "cohort_details",
+                 "cohort_base_fields", "cohort_inclusions", "cohort_inclusion_fields")) {
+    outputOptions(output, name, suspendWhenHidden = FALSE)
+  }
 
   observeEvent(input$back_to_data_sources, {
     current_data_source(NULL)
@@ -703,13 +766,7 @@ server <- function(input, output, session) {
       choice
     }
 
-    arguments <- data_source_schema |>
-      unlist(use.names = FALSE) |>
-      set_names() |>
-      map(\(field) {
-        value <- trimws(input[[field]] %||% "")
-        if (isTRUE(nzchar(value, keepNA = TRUE))) value else NULL
-      })
+    arguments <- data_source_arguments(input)
 
     if (is.null(arguments$dataSourceName) || is.null(arguments$dataSourceAcronym)) {
       showNotification("Enter a data source name and acronym.", type = "error")

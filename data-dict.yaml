@@ -12,7 +12,12 @@ description: >
   as the filename. Cohort definitions refer to their codelist or target cohort
   by OmopSap name. The form offers unambiguous names from accessible elements
   and preserves names from saved or imported definitions when they are
-  unavailable in the current workspace.
+  unavailable in the current workspace. Studies are private saved drafts in
+  native OmopSap JSON under storage/study/. Each file contains the complete
+  plan and has no references to library element IDs. Components created,
+  imported, or copied into a study are embedded definitions. Their edits
+  are saved in that study's JSON revision. The revision preserves the order
+  of data source modifications and stores analyses with study-local references.
 details: >
   The local HDS pilot uses the Keycloak subject from the trusted gateway.
   Hosted files live under a private persistent storage root outside the app
@@ -72,10 +77,10 @@ tables:
         type: string
         constraints: [primary_key]
         description: Identifier of the element; unique within its element type.
-        examples: [ds-00001, cd-00001, ch-00001, an-00001]
+        examples: [ds-00001, cd-00001, ch-00001, an-00001, st-00001]
       - name: element_type
         type: enum
-        values: [data_source, codelist, cohort, analysis]
+        values: [data_source, codelist, cohort, analysis, study]
         constraints: [primary_key]
         description: Kind of OmopStudio element.
       - name: name
@@ -111,23 +116,34 @@ tables:
           public_read allows all authenticated users to read; public_write
           allows all authenticated users to read and write. Only the owner can
           change visibility. New and copied data sources and cohorts default
-          to private.
+          to private. Studies retain private visibility and can be accessed by
+          their owner and users with an explicit study grant.
+      - name: study_revision
+        type: string
+        description: Revision token of the current saved JSON for a study.
+        details: >-
+          Required for study elements and null for all other elements. Study files
+          are named <element_id>-<study_revision>.json. A save writes a new file
+          and publishes its revision in the same transaction as its metadata.
 
   - name: permissions
     description: One row per explicit user's permission on an application element.
     details: >
       The pair (element_type, element_id, user_id) is the composite primary
       key, allowing at most one permission per user and element. The element
-      columns have a composite foreign key to elements.
+      columns have a composite foreign key to elements. Owners manage named
+      grants for data sources, codelists, cohorts, and studies. Study grants
+      cover the study and its embedded definitions. Library grants cover
+      their individual element.
     columns:
       - name: element_id
         type: string
         constraints: [primary_key, foreign_key]
         description: Identifier of the element receiving the permission.
-        examples: [ds-00001, cd-00001, ch-00001, an-00001]
+        examples: [ds-00001, cd-00001, ch-00001, an-00001, st-00001]
       - name: element_type
         type: enum
-        values: [data_source, codelist, cohort, analysis]
+        values: [data_source, codelist, cohort, analysis, study]
         constraints: [primary_key, foreign_key]
         description: Kind of application element to which the permission applies.
       - name: user_id
@@ -140,18 +156,23 @@ tables:
         values: [read, write]
         constraints: [required]
         description: Granted access level for this user and element.
+        details: >-
+          Read permits viewing. Write permits viewing and editing. Grant
+          management requires ownership. Readable library elements can be
+          copied and can be downloaded where the type offers export. Study
+          copying and downloads require ownership.
 
   - name: counter
     description: One row per element type tracking the next integer suffix to allocate.
     details: >
       Allocate IDs inside PostgreSQL using an atomic update that returns the
       allocated value, so concurrent sessions cannot receive the same suffix.
-      The application adds the corresponding prefix (ds-, cd-, ch-, or an-).
+      The application adds the corresponding prefix (ds-, cd-, ch-, an-, or st-).
       Seed each element type with next_value 1.
     columns:
       - name: element_type
         type: enum
-        values: [data_source, codelist, cohort, analysis]
+        values: [data_source, codelist, cohort, analysis, study]
         constraints: [primary_key]
         description: Element type associated with this counter.
       - name: next_value
@@ -175,7 +196,7 @@ relationships:
 
 glossary:
   element:
-    description: A permission-managed OmopStudio object, such as a data source, codelist, cohort, or analysis.
+    description: An OmopStudio object, such as a data source, codelist, cohort, analysis, or study.
   storage_key:
     description: An application-managed file reference that does not expose a host-specific filesystem path.
   prefixed_id:
