@@ -1,3 +1,44 @@
+# Cohort JSON helpers, form schema, fields, and controls.
+
+cohort_json_vector <- function(x, infinity = FALSE) {
+  as.list(x) |>
+    map(\(value) {
+      if (infinity && is_string(value) && value %in% c("Inf", "-Inf")) {
+        as.numeric(value)
+      } else {
+        value %||% NA
+      }
+    }) |>
+    list_c()
+}
+
+cohort_json_fields <- function(x) {
+  imap(x, \(value, field) {
+    switch(
+      field,
+      age_group = map(value, cohort_json_vector, infinity = TRUE),
+      cohort_date_range = as.character(cohort_json_vector(value)),
+      sex = cohort_json_vector(value) %||% character(),
+      cohort_json_vector(value, infinity = field %in% c("time_at_risk", "age_range", "days_prior_observation"))
+    )
+  })
+}
+
+read_cohort <- function(path, multiple = FALSE) {
+  x <- read_json(path)
+  if (!is.list(x) || !length(x) || (!multiple && length(x) != 1L) || is.null(names(x))) {
+    cli_abort("Choose a JSON file containing one named OmopSap cohort.")
+  }
+
+  x |>
+    map(\(cohort) {
+      cohort$base_cohort <- cohort_json_fields(cohort$base_cohort)
+      cohort$inclusions <- map(cohort$inclusions, cohort_json_fields)
+      cohort
+    }) |>
+    OmopSap::newSapCohort()
+}
+
 cohort_schema <- c("cohort", "cohort_inclusion") |>
   set_names() |>
   map(\(component) {
@@ -38,11 +79,6 @@ cohort_fields <- function(component, type) {
   cohort_schema[[component]]$fields[[type]]
 }
 
-cohort_field_label <- function(argument) {
-  label <- gsub("_", " ", argument, fixed = TRUE)
-  paste0(toupper(substr(label, 1, 1)), substring(label, 2))
-}
-
 cohort_field_choices <- function(type, cohort_choices, codelist_choices) {
   switch (type,
     cohort_name = cohort_choices,
@@ -52,10 +88,6 @@ cohort_field_choices <- function(type, cohort_choices, codelist_choices) {
     cohort_exit = c("Event end date" = "event_end_date", "Event start date" = "event_start_date"),
     cohort_overlap = c("Merge" = "merge", "Extend" = "extend")
   )
-}
-
-format_cohort_field <- function(value) {
-  paste(ifelse(is.na(value), "NA", as.character(value)), collapse = ", ")
 }
 
 cohort_field_controls <- function(fields, values = list(), prefix,
